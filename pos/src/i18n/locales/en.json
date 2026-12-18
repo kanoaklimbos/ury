@@ -114,7 +114,11 @@
     "change_due": "Change due: {{amount}}",
     "success": "Payment successful: {{amount}} received",
     "print_invoice": "Print Invoice",
-    "payment_not_processed": "Payment was not processed."
+    "payment_not_processed": "Payment was not processed.",
+    "on_account": "On account",
+    "on_account_confirm": "Put on account of {{customer}}?",
+    "on_account_yes": "Yes, on account",
+    "on_account_success": "On account of {{customer}}"
   },
   "pos": {
     "not_opened_title": "POS Not Opened",

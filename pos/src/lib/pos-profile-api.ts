@@ -88,6 +88,8 @@ export interface PosProfileFull {
   enable_payment_without_printing?: number;
   custom_enable_payment_without_printing?: number;
   show_image?: number;
+  /** POS Profile "Allow Partial Payment": needed for "On account" (credit sale). */
+  allow_partial_payment?: number;
 }
 
 // Combined POS Profile with both limited and full fields

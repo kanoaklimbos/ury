@@ -1,9 +1,9 @@
 import { Grid3X3 } from 'lucide-react';
 import { CategoryIcon } from '../lib/category-icons';
 import { usePOSStore } from '../store/pos-store';
-import { SidebarContainer, SidebarCard, SidebarActiveIndicator, sidebarItemVariants, Button, Badge } from '@ury/ui';
+import { SidebarContainer, SidebarCard, SidebarActiveIndicator, sidebarItemVariants, Button, Badge, categoryColorMap } from '@ury/ui';
 import CommentDialog from './CommentDialog';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { t, tData } from '../i18n';
 
 interface SidebarProps {
@@ -13,6 +13,7 @@ interface SidebarProps {
 const Sidebar = ({ disabled }: SidebarProps) => {
   const { selectedCategory, setSelectedCategory, menuItems, categories, orderComment, setOrderComment } = usePOSStore();
   const [showCommentDialog, setShowCommentDialog] = useState(false);
+  const categoryColors = useMemo(() => categoryColorMap(categories), [categories]);
 
   // Count items per category
   const getCategoryCount = (category: string) => {
@@ -50,6 +51,7 @@ const Sidebar = ({ disabled }: SidebarProps) => {
             {selectedCategory === '' && <SidebarActiveIndicator />}
             
             <div className="flex items-center gap-3 ms-1">
+              <span aria-hidden className="w-2.5 flex-shrink-0" />
               <Grid3X3 className="w-4 h-4 text-gray-500" />
               <span>{t('pos_sidebar.all_items')}</span>
             </div>
@@ -78,6 +80,12 @@ const Sidebar = ({ disabled }: SidebarProps) => {
                   {/* Active indicator bar */}
                   {isActive && <SidebarActiveIndicator />}
                   <div className="flex items-center gap-3 ms-1">
+                    <span
+                      data-testid="category-color-dot"
+                      aria-hidden
+                      className="h-2.5 w-2.5 rounded-full flex-shrink-0"
+                      style={{ backgroundColor: categoryColors[category.name] }}
+                    />
                     <CategoryIcon
                       name={category.icon}
                       courseName={category.name}

@@ -86,8 +86,15 @@ def getRestaurantMenu(pos_profile, room=None, order_type=None):
 
 @frappe.whitelist()
 def getMenuCourses():
-    courses = frappe.get_all("URY Menu Course", fields=["name", "icon"])
-    return [{"name": d.name, "label": _(d.name), "icon": d.icon} for d in courses]
+    fields = ["name", "icon"]
+    # custom_color is a Custom Field fixture; it only exists after migrate.
+    if frappe.get_meta("URY Menu Course").has_field("custom_color"):
+        fields.append("custom_color")
+    courses = frappe.get_all("URY Menu Course", fields=fields)
+    return [
+        {"name": d.name, "label": _(d.name), "icon": d.icon, "color": d.get("custom_color")}
+        for d in courses
+    ]
 
 @frappe.whitelist()
 def getBranch():

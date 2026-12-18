@@ -14,6 +14,7 @@ interface MenuCardProps {
   price: number;
   item_image: string | null;
   course?: string;
+  courseColor?: string | null;
   item: string;
   onClick?: () => void;
   disabled?: boolean;
@@ -28,6 +29,7 @@ const MenuCard: FC<MenuCardProps> = ({
   price,
   item_image,
   course,
+  courseColor,
   item,
   onClick,
   disabled,
@@ -117,6 +119,7 @@ const MenuCard: FC<MenuCardProps> = ({
       priceLabel={formatCurrency(price)}
       imageUrl={showImage ? item_image : null}
       course={course}
+      courseColor={courseColor}
       onClick={onClick}
       disabled={disabled || isUnavailable}
       availabilityTag={availabilityTag}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import { usePOSStore } from '../store/pos-store';
 import MenuCard from './MenuCard';
-import { Spinner } from '@ury/ui';
+import { Spinner, categoryBaseColor, categoryColorMap } from '@ury/ui';
 import { cn } from '@ury/ui';
 import { t } from '../i18n';
 import { useMenuAvailability, sortMenuItemsByAvailability } from '../lib/use-menu-availability';
@@ -21,7 +21,8 @@ const MenuList: React.FC<MenuListProps> = ({ onItemClick }) => {
     fetchMenuItems,
     isMenuInteractionDisabled,
     isOrderInteractionDisabled,
-    posProfile
+    posProfile,
+    categories
   } = usePOSStore();
 
   useEffect(() => {
@@ -49,6 +50,9 @@ const MenuList: React.FC<MenuListProps> = ({ onItemClick }) => {
 
     return sortMenuItemsByAvailability(filtered, availabilityMap);
   }, [menuItems, selectedCategory, searchQuery, quickFilter, availabilityMap]);
+
+  // Same course -> colour map as the sidebar dots.
+  const courseColors = useMemo(() => categoryColorMap(categories ?? []), [categories]);
 
   const isInteractionDisabled = isMenuInteractionDisabled() || isOrderInteractionDisabled();
 
@@ -86,6 +90,7 @@ const MenuList: React.FC<MenuListProps> = ({ onItemClick }) => {
                 price={item.price}
                 item_image={item.image}
                 course={item.course_label || item.course}
+                courseColor={courseColors[item.course] ?? categoryBaseColor(item.course)}
                 item={item.item}
                 onClick={() => onItemClick(item)}
                 disabled={isInteractionDisabled}

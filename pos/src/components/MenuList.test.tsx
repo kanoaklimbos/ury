@@ -22,6 +22,9 @@ vi.mock("@ury/ui", () => ({
     <div data-testid="spinner">{message}</div>
   ),
   cn: (...args: any[]) => args.filter(Boolean).join(" "),
+  categoryBaseColor: (name: string) => (name ? `auto:${name}` : null),
+  categoryColorMap: (cats: any[]) =>
+    Object.fromEntries(cats.map((c) => [c.name, c.color || `map:${c.name}`])),
 }));
 
 // Mock the MenuCard component
@@ -30,10 +33,12 @@ vi.mock("./MenuCard", () => ({
     name, 
     price, 
     onClick, 
-    disabled 
+    disabled,
+    courseColor
   }: any) => (
     <div
       data-testid="menu-card"
+      data-course-color={courseColor}
       onClick={onClick}
       style={{ opacity: disabled ? 0.5 : 1 }}
     >
@@ -263,5 +268,28 @@ describe("MenuList", () => {
 
     const sorted = sortMenuItemsByAvailability(testItems, availabilityMap);
     expect(sorted.map(i => i.name)).toEqual(["Biryani", "Apple Pie", "Cake"]);
+  });
+
+  it("passes the course colour from the categories to each card", () => {
+    usePOSStoreMock.mockReturnValueOnce({
+      menuItems: mockMenuItems,
+      menuLoading: false,
+      error: null,
+      selectedCategory: null,
+      searchQuery: "",
+      quickFilter: "all",
+      fetchMenuItems: vi.fn(),
+      isMenuInteractionDisabled: vi.fn(() => false),
+      isOrderInteractionDisabled: vi.fn(() => false),
+      posProfile: { branch: "Kozhikode", company: "URY" },
+      categories: [{ name: "Main Course", label: "Main Course", color: "#ef4444" }],
+    });
+
+    render(<MenuList onItemClick={() => {}} />);
+
+    const cards = screen.getAllByTestId("menu-card");
+    const colours = cards.map((c) => c.getAttribute("data-course-color"));
+    expect(colours).toContain("#ef4444");
+    expect(colours).toContain("auto:Appetizer");
   });
 });

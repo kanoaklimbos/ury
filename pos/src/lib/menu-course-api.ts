@@ -4,6 +4,8 @@ export interface MenuCourse {
   name: string;
   label: string;
   icon?: string;
+  /** Optional category colour (URY Menu Course `custom_color`). */
+  color?: string | null;
 }
 
 export interface MenuCourseResponse {

@@ -30,6 +30,22 @@ describe('MenuItemCard image fallback', () => {
   })
 })
 
+describe('MenuItemCard category colour', () => {
+  it('tints the initials placeholder and shows a course dot', () => {
+    render(<MenuItemCard name="Radler" priceLabel="4,50" course="Bier van de tap" courseColor="#3b82f6" />)
+    const placeholder = screen.getByTestId('menu-item-placeholder')
+    expect(placeholder).not.toHaveClass('bg-gray-200')
+    expect(placeholder.style.backgroundColor).not.toBe('')
+    expect(screen.getByTestId('menu-item-course-dot').style.backgroundColor).toBe('rgb(59, 130, 246)')
+  })
+
+  it('keeps the grey placeholder without a course colour', () => {
+    render(<MenuItemCard name="Radler" priceLabel="4,50" course="Bier van de tap" />)
+    expect(screen.getByTestId('menu-item-placeholder')).toHaveClass('bg-gray-200')
+    expect(screen.queryByTestId('menu-item-course-dot')).not.toBeInTheDocument()
+  })
+})
+
 describe('MenuItemCard quantity steppers', () => {
   it('shows accessible plus/minus when quantity is positive', async () => {
     const user = userEvent.setup()

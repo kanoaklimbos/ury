@@ -721,6 +721,7 @@ fixtures = [
                     "POS Invoice-custom_ury_order_number",
                     "URY Menu Course-custom_serving_priority",
                     "URY Menu Course-custom_indicate_in_kds",
+                    "URY Menu Course-custom_color",
                     "POS Profile-custom_enable_kot_reprint",
                     "POS Profile-custom_parcel_order_printer",
                     "POS Profile-custom_column_break_wwq3q",

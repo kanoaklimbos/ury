@@ -29,6 +29,8 @@ vi.mock("@ury/ui", () => ({
   Button: ({ children, disabled, ...props }: any) => <button {...props} disabled={disabled}>{children}</button>,
   Badge: ({ children }: any) => <div>{children}</div>,
   sidebarItemVariants: ({ active }: any) => active ? "active-sidebar-item" : "sidebar-item",
+  categoryColorMap: (cats: any[]) =>
+    Object.fromEntries(cats.map((c) => [c.name, c.color || "#10b981"])),
 }));
 
 describe("Sidebar", () => {
@@ -112,5 +114,26 @@ describe("Sidebar", () => {
     // Check that both categories exist (may appear multiple times)
     expect(screen.getAllByText("Main Course").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Desserts").length).toBeGreaterThan(0);
+  });
+
+  it("shows a coloured dot per category, using the course colour when set", () => {
+    mockUsePOSStore.mockReturnValue({
+      selectedCategory: "",
+      setSelectedCategory: vi.fn(),
+      menuItems: [],
+      categories: [
+        { name: "Bier van de tap", label: "Bier van de tap", color: "#3b82f6" },
+        { name: "IJs", label: "IJs" },
+      ],
+      orderComment: "",
+      setOrderComment: vi.fn(),
+    });
+
+    render(<Sidebar />);
+
+    const dots = screen.getAllByTestId("category-color-dot");
+    expect(dots).toHaveLength(2);
+    expect(dots[0].style.backgroundColor).toBe("rgb(59, 130, 246)");
+    expect(dots[1].style.backgroundColor).toBe("rgb(16, 185, 129)");
   });
 });

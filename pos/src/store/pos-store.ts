@@ -98,6 +98,7 @@ export interface Category {
   name: string;
   label: string;
   icon?: string;
+  color?: string | null;
 }
 
 export interface Order {

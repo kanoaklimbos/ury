@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { Minus, Plus } from 'lucide-react'
 import { cn } from '../lib/cn'
 import { Badge } from './badge'
+import { categoryShades } from '../lib/category-color'
 
 const LONG_PRESS_MS = 500
 const MOVE_SLOP_PX = 10
@@ -18,6 +19,11 @@ export interface MenuItemCardProps {
   priceLabel: string
   imageUrl?: string | null
   course?: string
+  /**
+   * Category colour (hex, e.g. from `categoryBaseColor`). Tints the initials
+   * placeholder and adds a dot before the course. Omit to keep the grey look.
+   */
+  courseColor?: string | null
   onClick?: () => void
   /** Opens item options (variants/add-ons). Wired to double-click, long-press, and keyboard. */
   onConfigure?: () => void
@@ -46,6 +52,7 @@ export function MenuItemCard({
   priceLabel,
   imageUrl,
   course,
+  courseColor,
   onClick,
   onConfigure,
   disabled,
@@ -61,6 +68,7 @@ export function MenuItemCard({
   const [imageFailed, setImageFailed] = useState(false)
   const isDisabled = Boolean(disabled || unavailableMessage)
   const showImage = Boolean(imageUrl) && !imageFailed
+  const colors = categoryShades(courseColor)
   const showQtyControls = typeof quantity === 'number' && quantity > 0
   const canIncrement = Boolean(onIncrement) && !isDisabled && !incrementDisabled
   const canDecrement = Boolean(onDecrement) && !isDisabled && !decrementDisabled
@@ -186,7 +194,14 @@ export function MenuItemCard({
             onError={() => setImageFailed(true)}
           />
         ) : (
-          <div className="flex h-full w-full items-center justify-center bg-gray-200 text-2xl font-medium text-gray-400">
+          <div
+            data-testid="menu-item-placeholder"
+            className={cn(
+              'flex h-full w-full items-center justify-center text-2xl font-medium',
+              !colors && 'bg-gray-200 text-gray-400'
+            )}
+            style={colors ? { backgroundColor: colors.tint, color: colors.ink } : undefined}
+          >
             {name.slice(0, 2).toUpperCase()}
           </div>
         )}
@@ -204,8 +219,16 @@ export function MenuItemCard({
             touch targets: on a 2-column phone grid the card is ~166px wide and
             the stepper alone is ~112px, so a price beside it would collide. */}
         <div className="mt-1 flex items-baseline justify-between gap-2">
-          <p className="min-w-0 truncate text-xs text-gray-500" title={course}>
-            {course || ' '}
+          <p className="flex min-w-0 items-center gap-1.5 text-xs text-gray-500" title={course}>
+            {colors && course ? (
+              <span
+                data-testid="menu-item-course-dot"
+                aria-hidden
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: colors.base }}
+              />
+            ) : null}
+            <span className="truncate">{course || ' '}</span>
           </p>
           <span className="shrink-0 text-sm font-semibold tabular-nums text-gray-900">
             {priceLabel}

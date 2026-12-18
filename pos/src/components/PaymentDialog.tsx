@@ -8,6 +8,7 @@ import { DEFAULT_PAYMENT_MODE } from '../data/order-types';
 import { t } from '../i18n';
 import { printOrder } from '../lib/print';
 import { resolvePrintFormat, type POSInvoice } from '../lib/invoice-api';
+import { canUseOnAccount } from '../lib/on-account';
 
 
 interface PaymentDialogProps {
@@ -72,6 +73,9 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
   const discountLocked = pricingRules.length > 0;
   const maxDiscountPercentage = Number(storePosProfile?.max_discount_percentage) || 0;
   const maxDiscountAmount = Number(storePosProfile?.max_discount_amount) || 0;
+  // "On account": a credit sale to a named customer (not a walk-in default), invoiced at POS closing
+  const [confirmOnAccount, setConfirmOnAccount] = useState(false);
+  const canPutOnAccount = canUseOnAccount(storePosProfile, customer, order?.custom_merged_pos_invoice);
 
   useEffect(() => {
     fetchPaymentModes();
@@ -212,7 +216,7 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
     });
   };
 
-  const handlePayment = async () => {
+  const handlePayment = async (onAccount = false) => {
     setIsProcessing(true);
     setError(null);
     try {
@@ -233,10 +237,11 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
           customer,
           invoice,
           owner,
-          payments,
+          payments: onAccount ? [] : payments,
           pos_profile: posProfile,
           table,
           submit_invoice: 0,
+          on_account: onAccount ? 1 : 0,
         });
 
         // Step 2: Print invoice with discount and payment modes included
@@ -269,13 +274,18 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
           customer,
           invoice,
           owner,
-          payments,
+          payments: onAccount ? [] : payments,
           pos_profile: posProfile,
           table,
           submit_invoice: 1,
+          on_account: onAccount ? 1 : 0,
         });
       }
-      showToast.success(t('payment.success', { amount: formatCurrency(paymentsTotal) }));
+      showToast.success(
+        onAccount
+          ? t('payment.on_account_success', { customer })
+          : t('payment.success', { amount: formatCurrency(paymentsTotal) })
+      );
       onClose();
       clearSelectedOrder();
       await fetchOrders();
@@ -492,13 +502,50 @@ const PaymentDialog: React.FC<PaymentDialogProps> = ({
 
           {/* Payment Button */}
           <Button
-            onClick={handlePayment}
+            onClick={() => handlePayment()}
             disabled={isProcessing || payments.length === 0 || isShort}
             variant={isProcessing || payments.length === 0 || isShort ? "secondary" : "default"}
             className="w-full"
           >
             {isProcessing ? t('payment.processing') : t('payment.pay_button', { amount: formatCurrency(paymentsTotal > 0 ? paymentsTotal : finalTotal) })}
           </Button>
+
+          {/* On account: the bill goes on the customer's account, unpaid */}
+          {canPutOnAccount && (
+            confirmOnAccount ? (
+              <div className="mt-3 p-3 rounded-lg border border-border bg-gray-50 space-y-2">
+                <p className="text-sm font-medium">
+                  {t('payment.on_account_confirm', { customer })}
+                </p>
+                <div className="flex gap-2">
+                  <Button
+                    onClick={() => handlePayment(true)}
+                    disabled={isProcessing}
+                    className="flex-1"
+                  >
+                    {isProcessing ? t('payment.processing') : t('payment.on_account_yes')}
+                  </Button>
+                  <Button
+                    onClick={() => setConfirmOnAccount(false)}
+                    disabled={isProcessing}
+                    variant="outline"
+                    className="flex-1"
+                  >
+                    {t('common.cancel')}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button
+                onClick={() => setConfirmOnAccount(true)}
+                disabled={isProcessing}
+                variant="outline"
+                className="w-full mt-3"
+              >
+                {t('payment.on_account')}
+              </Button>
+            )
+          )}
         </div>
       </DialogContent>
     </Dialog>

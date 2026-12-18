@@ -95,7 +95,11 @@
     "change_due": "Monnaie à rendre : {{amount}}",
     "success": "Paiement réussi : {{amount}} reçu",
     "print_invoice": "Imprimer la facture",
-    "payment_not_processed": "Le paiement n'a pas été traité."
+    "payment_not_processed": "Le paiement n'a pas été traité.",
+    "on_account": "Sur compte",
+    "on_account_confirm": "Mettre sur le compte de {{customer}} ?",
+    "on_account_yes": "Oui, sur compte",
+    "on_account_success": "Sur le compte de {{customer}}"
   },
   "pos": {
     "not_opened_title": "PDV non ouvert",

@@ -3121,8 +3121,9 @@ def get_invoice_discount_state(invoice):
 
 # Method for URY POS
 @frappe.whitelist()
-def make_invoice(customer, payments, cashier, pos_profile, owner, additionalDiscount=None, table=None, invoice=None, submit_invoice=1, discountType=None):
+def make_invoice(customer, payments, cashier, pos_profile, owner, additionalDiscount=None, table=None, invoice=None, submit_invoice=1, discountType=None, on_account=0):
     submit_invoice = frappe.utils.cint(submit_invoice) if submit_invoice is not None else 1
+    on_account = frappe.utils.cint(on_account)
     discount_type = (discountType or "percentage").strip().lower()
     additionalDiscount = _validate_additional_discount(additionalDiscount, pos_profile, discount_type)
 
@@ -3133,6 +3134,8 @@ def make_invoice(customer, payments, cashier, pos_profile, owner, additionalDisc
     invoice.pos_profile = pos_profile
     
     pos_prof = frappe.get_cached_doc("POS Profile", pos_profile)
+    if on_account:
+        _validate_on_account(invoice, customer, pos_prof)
     closing_user = _get_closing_user(pos_prof)
     invoice.company = pos_prof.company
     invoice.currency = pos_prof.currency
@@ -3194,7 +3197,11 @@ def make_invoice(customer, payments, cashier, pos_profile, owner, additionalDisc
 
     invoice.set("payments", [])
 
-    if invoice.custom_merged_pos_invoice:
+    if on_account:
+        # ERPNext needs one payment row to validate; a zero row books nothing and
+        # is dropped on submit, so the whole total stays outstanding.
+        invoice.append("payments", dict(mode_of_payment=_on_account_payment_mode(pos_prof), amount=0))
+    elif invoice.custom_merged_pos_invoice:
         target = frappe.get_doc("POS Invoice", invoice.custom_merged_pos_invoice)
         target.calculate_taxes_and_totals()
         
@@ -3244,6 +3251,31 @@ def make_invoice(customer, payments, cashier, pos_profile, owner, additionalDisc
 
     _submit_and_release_tables(invoice)
     return {"name": invoice.name, "status": "Submitted"}
+
+
+def _validate_on_account(invoice, customer, pos_prof):
+    """Guard for "On account": a credit sale to a named customer, left outstanding
+    on the customer's account and invoiced at POS closing."""
+    if not pos_prof.get("allow_partial_payment"):
+        frappe.throw(
+            _("On account is not allowed: turn on Allow Partial Payment in POS Profile {0}.").format(pos_prof.name),
+            title=_("On account"),
+        )
+    default_customers = {pos_prof.get("customer")} | {
+        row.customer for row in (pos_prof.get("custom_order_type_customers") or []) if row.get("customer")
+    }
+    if not customer or customer in default_customers:
+        frappe.throw(_("Choose the customer to put this bill on account for."), title=_("On account"))
+    if invoice.get("custom_merged_pos_invoice"):
+        frappe.throw(_("A merged bill cannot be put on account."), title=_("On account"))
+
+
+def _on_account_payment_mode(pos_prof):
+    rows = pos_prof.get("payments") or []
+    row = next((r for r in rows if r.get("default")), rows[0] if rows else None)
+    if not row:
+        frappe.throw(_("POS Profile {0} has no mode of payment.").format(pos_prof.name))
+    return row.mode_of_payment
 
 
 def _submit_and_release_tables(invoice):

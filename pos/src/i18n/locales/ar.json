@@ -121,7 +121,11 @@
     "change_due": "الباقي: {{amount}}",
     "success": "تم الدفع بنجاح: تم استلام {{amount}}",
     "print_invoice": "طباعة الفاتورة",
-    "payment_not_processed": "لم تتم معالجة الدفع."
+    "payment_not_processed": "لم تتم معالجة الدفع.",
+    "on_account": "على الحساب",
+    "on_account_confirm": "تسجيل على حساب {{customer}}؟",
+    "on_account_yes": "نعم، على الحساب",
+    "on_account_success": "تم التسجيل على حساب {{customer}}"
   },
   "pos": {
     "not_opened_title": "نقطة البيع غير مفتوحة",

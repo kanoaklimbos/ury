@@ -93,7 +93,11 @@
     "processing": "Procesando...",
     "short_by": "Faltan {{amount}}",
     "change_due": "Cambio: {{amount}}",
-    "success": "Pago exitoso: se recibieron {{amount}}"
+    "success": "Pago exitoso: se recibieron {{amount}}",
+    "on_account": "A cuenta",
+    "on_account_confirm": "¿Cargar a la cuenta de {{customer}}?",
+    "on_account_yes": "Sí, a cuenta",
+    "on_account_success": "Cargado a la cuenta de {{customer}}"
   },
   "pos": {
     "not_opened_title": "POS no abierto",

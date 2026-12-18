@@ -720,7 +720,8 @@ class TestMakeInvoice(FrappeTestCase):
         return invoice
 
     def _run(self, invoice, payments, stack, discount=None, table="T1", roles=None, submit_invoice=1,
-             closing_user="cashier@example.com", discount_type=None, profile_extra=None):
+             closing_user="cashier@example.com", discount_type=None, profile_extra=None,
+             customer="Walk In", on_account=0):
         stack.enter_context(patch(f"{MODULE}.get_order_invoice", return_value=invoice))
         stack.enter_context(patch(f"{MODULE}._get_closing_user", return_value=closing_user))
         self.apply_rules = stack.enter_context(patch(f"{MODULE}.apply_pricing_rule_on_transaction"))
@@ -751,7 +752,7 @@ class TestMakeInvoice(FrappeTestCase):
             )
         )
         return make_invoice(
-            customer="Walk In",
+            customer=customer,
             payments=payments,
             cashier="cashier@example.com",
             pos_profile="Test Profile",
@@ -760,6 +761,7 @@ class TestMakeInvoice(FrappeTestCase):
             table=table,
             submit_invoice=submit_invoice,
             discountType=discount_type,
+            on_account=on_account,
         )
 
     def test_make_invoice_without_submit(self):
@@ -1072,6 +1074,66 @@ class TestMakeInvoice(FrappeTestCase):
                 discount_type="percentage",
             )
         self.assertEqual(invoice.discount_amount, 0)
+
+
+class TestMakeInvoiceOnAccount(FrappeTestCase):
+    """"On account": submit with nothing paid, so ERPNext keeps the total outstanding."""
+
+    _invoice = TestMakeInvoice._invoice
+    _run = TestMakeInvoice._run
+
+    PROFILE = dict(
+        allow_partial_payment=1,
+        customer="Walk In",
+        custom_order_type_customers=[frappe._dict(order_type="Take Away", customer="Take Away Guest")],
+        payments=[
+            frappe._dict(mode_of_payment="Cash", default=0),
+            frappe._dict(mode_of_payment="Card", default=1),
+        ],
+    )
+
+    def _on_account(self, invoice, customer="Group Smit", **profile):
+        with ExitStack() as stack:
+            mock_free = stack.enter_context(patch(f"{MODULE}._free_tables_if_no_open_invoices"))
+            res = self._run(
+                invoice,
+                [{"mode_of_payment": "Cash", "amount": 250}],
+                stack,
+                customer=customer,
+                on_account=1,
+                profile_extra={**self.PROFILE, **profile},
+            )
+        return res, mock_free
+
+    def test_submits_with_only_a_zero_payment_row(self):
+        invoice = self._invoice()
+        res, mock_free = self._on_account(invoice)
+        self.assertEqual(res, {"name": invoice.name, "status": "Submitted"})
+        self.assertEqual([(r.mode_of_payment, r.amount) for r in invoice.payments], [("Card", 0)])
+        self.assertEqual(invoice.customer, "Group Smit")
+        invoice.submit.assert_called_once()
+        mock_free.assert_called_once_with("T1", None)
+
+    def test_refused_when_profile_does_not_allow_partial_payment(self):
+        invoice = self._invoice()
+        with self.assertRaises(frappe.ValidationError):
+            self._on_account(invoice, allow_partial_payment=0)
+        invoice.save.assert_not_called()
+        invoice.submit.assert_not_called()
+
+    def test_refused_for_default_or_missing_customer(self):
+        for customer in ("Walk In", "Take Away Guest", ""):
+            with self.subTest(customer=customer):
+                invoice = self._invoice()
+                with self.assertRaises(frappe.ValidationError):
+                    self._on_account(invoice, customer=customer)
+                invoice.submit.assert_not_called()
+
+    def test_refused_for_a_merged_bill(self):
+        invoice = self._invoice(custom_merged_pos_invoice="POS-INV-PRIMARY")
+        with self.assertRaises(frappe.ValidationError):
+            self._on_account(invoice)
+        invoice.submit.assert_not_called()
 
 
 class TestMakeInvoiceDiscountLimit(FrappeTestCase):

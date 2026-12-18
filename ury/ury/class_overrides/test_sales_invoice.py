@@ -283,3 +283,22 @@ class TestIsValidPosDiscountAccount(FrappeTestCase):
 		row = frappe._dict(company="Ury Co", is_group=0, disabled=0, account_currency="USD")
 		result, _, _ = self.check(row, currency="INR")
 		self.assertEqual(result, (False, "currency USD is not the company currency INR"))
+
+
+class TestConsolidatedOnAccountInvoice(FrappeTestCase):
+	"""A consolidated invoice of only "On account" POS invoices has no payment rows."""
+
+	def test_consolidated_invoice_without_payments_passes(self):
+		invoice = make_invoice([], is_consolidated=1)
+		invoice.is_pos = 1
+		invoice.grand_total = 100
+		invoice.payments = []
+		with patch.object(SalesInvoice, "validate_pos_paid_amount") as parent:
+			invoice.validate_pos_paid_amount()
+		parent.assert_not_called()
+
+	def test_other_invoices_keep_the_erpnext_check(self):
+		invoice = make_invoice([], is_consolidated=0)
+		with patch.object(SalesInvoice, "validate_pos_paid_amount") as parent:
+			invoice.validate_pos_paid_amount()
+		parent.assert_called_once()

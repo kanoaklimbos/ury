@@ -14,6 +14,15 @@ class CustomSalesInvoice(SalesInvoice):
 		if self.get("is_consolidated") and not self.get("ury_pos_discount_account"):
 			self.set_ury_pos_discount_account()
 
+	def validate_pos_paid_amount(self):
+		# A consolidated invoice of only "On account" POS invoices has no payment
+		# rows: each POS invoice was already checked (Allow Partial Payment), and
+		# the total stays outstanding on the customer. Without this, POS closing
+		# fails with "At least one mode of payment is required".
+		if self.get("is_consolidated"):
+			return
+		super().validate_pos_paid_amount()
+
 	def set_ury_pos_discount_account(self):
 		"""Store the POS Profile Cash Discount Account on the consolidated invoice.
 

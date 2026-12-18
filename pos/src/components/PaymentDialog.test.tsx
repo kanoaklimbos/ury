@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import PaymentDialog from "./PaymentDialog";
+import { canUseOnAccount } from "../lib/on-account";
 import { printOrder } from "../lib/print";
 import { call } from "@ury/core";
 import { showToast } from "@ury/ui";
@@ -764,3 +765,87 @@ describe("discount type", () => {
 });
 
 
+
+describe("PaymentDialog on account", () => {
+  const profile = {
+    enable_discount: 0,
+    enable_payment_without_printing: 0,
+    allow_partial_payment: 1,
+    customer: "Walk In",
+    default_customer: { customer: "Walk In", customer_name: "Walk In" },
+    order_type_customer_map: { "Take Away": { customer: "Take Away Guest", customer_name: "Guest" } },
+  };
+
+  const renderDialog = (overrides: Record<string, any> = {}) =>
+    render(
+      <PaymentDialog
+        onClose={vi.fn()}
+        grandTotal={80}
+        roundedTotal={80}
+        invoice="INV001"
+        customer="Group Smit"
+        posProfile="POS001"
+        table="T1"
+        cashier="user1"
+        owner="user1"
+        fetchOrders={vi.fn()}
+        clearSelectedOrder={vi.fn()}
+        order={{ invoice_printed: 1 }}
+        {...overrides}
+      />
+    );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockUsePOSStore.mockReturnValue({
+      paymentModes: ["Cash"],
+      fetchPaymentModes: vi.fn(),
+      posProfile: profile,
+    });
+  });
+
+  it("only allows a named customer on a profile with partial payment", () => {
+    expect(canUseOnAccount(profile as any, "Group Smit")).toBe(true);
+    expect(canUseOnAccount(profile as any, "Walk In")).toBe(false);
+    expect(canUseOnAccount(profile as any, "Take Away Guest")).toBe(false);
+    expect(canUseOnAccount(profile as any, "")).toBe(false);
+    expect(canUseOnAccount(profile as any, "Group Smit", "POS-INV-2")).toBe(false);
+    expect(canUseOnAccount({ ...profile, allow_partial_payment: 0 } as any, "Group Smit")).toBe(false);
+    expect(canUseOnAccount(null, "Group Smit")).toBe(false);
+  });
+
+  it("hides the button for the walk-in customer", () => {
+    renderDialog({ customer: "Walk In" });
+    expect(screen.queryByText("payment.on_account")).not.toBeInTheDocument();
+  });
+
+  it("asks to confirm, then submits on account with no payments", async () => {
+    const onClose = vi.fn();
+    renderDialog({ onClose });
+
+    fireEvent.click(screen.getByText("payment.on_account"));
+    expect(screen.getByText('payment.on_account_confirm: {"customer":"Group Smit"}')).toBeInTheDocument();
+    expect(call.post).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("payment.on_account_yes"));
+    await waitFor(() => {
+      expect(call.post).toHaveBeenCalledWith(
+        "ury.ury.doctype.ury_order.ury_order.make_invoice",
+        expect.objectContaining({ customer: "Group Smit", payments: [], on_account: 1, submit_invoice: 1 })
+      );
+    });
+    expect(showToast.success).toHaveBeenCalledWith('payment.on_account_success: {"customer":"Group Smit"}');
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("a normal payment still sends on_account 0", async () => {
+    renderDialog();
+    fireEvent.click(screen.getByText(/payment.pay_button/));
+    await waitFor(() => {
+      expect(call.post).toHaveBeenCalledWith(
+        "ury.ury.doctype.ury_order.ury_order.make_invoice",
+        expect.objectContaining({ payments: [{ mode_of_payment: "Cash", amount: 80 }], on_account: 0 })
+      );
+    });
+  });
+});

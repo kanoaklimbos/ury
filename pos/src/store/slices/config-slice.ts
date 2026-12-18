@@ -56,12 +56,16 @@ const URY_POS_ROLES = ['URY Captain', 'URY Cashier', 'URY Manager'];
 const deriveAllowedRoles = (
   profile: Pick<
     PosProfileCombined,
-    'role_allowed_for_billing' | 'transfer_role_permissions' | 'role_restricted_for_table_order'
+    | 'role_allowed_for_billing'
+    | 'transfer_role_permissions'
+    | 'role_allowed_for_table_transfer'
+    | 'role_restricted_for_table_order'
   >
 ): string[] => {
   const roleSets = [
     profile.role_allowed_for_billing,
     profile.transfer_role_permissions,
+    profile.role_allowed_for_table_transfer,
     profile.role_restricted_for_table_order,
   ];
   const configuredRoles = roleSets.flatMap((rows) => rows?.map((row: RolePermission) => row.role) || []);
@@ -100,7 +104,7 @@ export const createConfigSlice: StateCreator<
       const cached = sessionStorage.getItem('posProfile');
       if (cached && !forceRefresh) {
         const profile = JSON.parse(cached);
-        if (profile && profile.country) {
+        if (profile && profile.country && profile.enable_payment_without_printing !== undefined) {
           set({ posProfile: profile });
           // Allowed to enter the app: any role this POS Profile references
           // anywhere (billing, transfer, table-order-restricted) — see

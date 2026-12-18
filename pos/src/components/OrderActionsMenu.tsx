@@ -1,5 +1,5 @@
 import { useEffect, useRef, type MouseEvent as ReactMouseEvent } from 'react';
-import { GitMerge, MoreVertical, SplitSquareHorizontal } from 'lucide-react';
+import { GitMerge, MoreVertical, Printer, SplitSquareHorizontal } from 'lucide-react';
 import { Button } from '@ury/ui';
 import { t } from '../i18n';
 
@@ -10,6 +10,8 @@ interface OrderActionsMenuProps {
   onSplitBill?: () => void;
   showMergeBill?: boolean;
   onMergeBill?: () => void;
+  showReprintKOT?: boolean;
+  onReprintKOT?: () => void;
 }
 
 const OrderActionsMenu = ({
@@ -19,6 +21,8 @@ const OrderActionsMenu = ({
   onSplitBill,
   showMergeBill = false,
   onMergeBill,
+  showReprintKOT = false,
+  onReprintKOT,
 }: OrderActionsMenuProps) => {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -35,7 +39,7 @@ const OrderActionsMenu = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen, onOpenChange]);
 
-  if (!showSplitBill && !showMergeBill) {
+  if (!showSplitBill && !showMergeBill && !showReprintKOT) {
     return null;
   }
 
@@ -56,6 +60,12 @@ const OrderActionsMenu = ({
     onMergeBill?.();
   };
 
+  const handleReprintKOT = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    onOpenChange(false);
+    onReprintKOT?.();
+  };
+
   return (
     <div className="relative shrink-0" ref={menuRef}>
       <Button
@@ -70,7 +80,7 @@ const OrderActionsMenu = ({
       </Button>
 
       {isOpen && (
-        <div className="absolute right-0 top-full z-50 mt-1 w-48 rounded-lg border border-border bg-white py-1 shadow-lg">
+        <div className="absolute end-0 top-full z-50 mt-1 w-48 rounded-lg border border-border bg-white py-1 shadow-lg">
           {showMergeBill && (
             <Button
               variant="ghost"
@@ -89,6 +99,16 @@ const OrderActionsMenu = ({
             >
               <SplitSquareHorizontal className="h-4 w-4 shrink-0" />
               {t('bill_split.split_bill')}
+            </Button>
+          )}
+          {showReprintKOT && (
+            <Button
+              variant="ghost"
+              className="flex h-auto w-full justify-start gap-2 rounded-none px-4 py-2 text-sm font-normal text-gray-700 hover:bg-gray-100"
+              onClick={handleReprintKOT}
+            >
+              <Printer className="h-4 w-4 shrink-0" />
+              {t('cart.reprint_kot')}
             </Button>
           )}
         </div>

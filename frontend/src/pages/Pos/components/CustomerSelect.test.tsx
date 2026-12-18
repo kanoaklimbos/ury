@@ -17,8 +17,12 @@ vi.mock('./AggregatorSelect', () => ({
   AggregatorSelect: () => <div>Aggregator Select</div>,
 }));
 
+const pickerProps = vi.fn();
 vi.mock('./CustomerPicker', () => ({
-  CustomerPicker: ({ value, onChange, disabled }: any) => (
+  CustomerPicker: (props: any) => {
+    pickerProps(props);
+    const { value, onChange, disabled } = props;
+    return (
     <div data-testid="customer-picker">
       <input
         type="text"
@@ -28,7 +32,8 @@ vi.mock('./CustomerPicker', () => ({
         placeholder="Select customer"
       />
     </div>
-  ),
+    );
+  },
 }));
 
 describe('CustomerSelect', () => {
@@ -64,7 +69,7 @@ describe('CustomerSelect', () => {
     expect(input).toBeDisabled();
   });
 
-  it('disables CustomerPicker when isUpdatingOrder is true', async () => {
+  it('keeps CustomerPicker enabled when isUpdatingOrder is true (customer can change on an open order)', async () => {
     usePOSStoreMock = vi.fn(() => ({
       selectedCustomer: null,
       setSelectedCustomer: vi.fn(),
@@ -74,6 +79,13 @@ describe('CustomerSelect', () => {
 
     render(<CustomerSelect />);
     const input = screen.getByPlaceholderText('Select customer') as HTMLInputElement;
-    expect(input).toBeDisabled();
+    expect(input).not.toBeDisabled();
+  });
+
+  it('does not pass an orderType filter to the picker (picker always searches all customers)', () => {
+    pickerProps.mockClear();
+    render(<CustomerSelect />);
+    expect(pickerProps).toHaveBeenCalled();
+    expect(pickerProps.mock.calls[0][0]).not.toHaveProperty('orderType');
   });
 });

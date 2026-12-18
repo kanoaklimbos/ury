@@ -4,7 +4,7 @@ import { useRootStore } from '../store/root-store';
 import { cn } from '@ury/ui';
 import { Button } from '@ury/ui';
 import TableSelectionDialog from './TableSelectionDialog';
-import { DEFAULT_ORDER_TYPE, DINE_IN, ORDER_TYPES , type OrderType} from '../data/order-types';
+import { DEFAULT_ORDER_TYPE, DINE_IN, ORDER_TYPES, orderTypeLabel, type OrderType} from '../data/order-types';
 import { HandPlatter } from 'lucide-react';
 import { isUserRestrictedFromTableOrders } from '@ury/core';
 import { formatMergedTableLabel } from '../lib/table-utils';
@@ -15,7 +15,15 @@ interface OrderTypeSelectProps {
 }
 
 const OrderTypeSelect = ({ disabled }: OrderTypeSelectProps) => {
-  const { selectedOrderType, setSelectedOrderType, selectedTable, tableOrder, posProfile, isUpdatingOrder } = usePOSStore();
+  const {
+    selectedOrderType,
+    setSelectedOrderType,
+    changeOrderTypeOnUpdate,
+    selectedTable,
+    tableOrder,
+    posProfile,
+    isUpdatingOrder,
+  } = usePOSStore();
   const { user } = useRootStore();
   const [showTableDialog, setShowTableDialog] = useState(false);
 
@@ -28,11 +36,24 @@ const OrderTypeSelect = ({ disabled }: OrderTypeSelectProps) => {
       return;
     }
     
+    if (isUpdatingOrder) {
+      changeOrderTypeOnUpdate(type);
+      if (type === DINE_IN) {
+        setShowTableDialog(true);
+      }
+      return;
+    }
+
     setSelectedOrderType(type);
     if (type === DINE_IN) {
       setShowTableDialog(true);
     }
   };
+
+  // Editing an existing invoice locks the type unless the profile enables
+  // "Enable Order Type Edit". The server re-prices the order for the new type
+  // and releases / assigns the table when moving off / onto Dine In.
+  const canEditExistingOrderType = !!posProfile?.edit_order_type;
 
   const handleTableDialogClose = () => {
     setShowTableDialog(false);
@@ -40,7 +61,12 @@ const OrderTypeSelect = ({ disabled }: OrderTypeSelectProps) => {
     setTimeout(() => {
       const currentState = usePOSStore.getState();
       if (currentState.selectedOrderType === DINE_IN && !currentState.selectedTable) {
-        setSelectedOrderType(DEFAULT_ORDER_TYPE);
+        if (currentState.isUpdatingOrder && currentState.originalOrderType) {
+          // No table picked: keep the invoice's original type, stay in edit mode.
+          currentState.changeOrderTypeOnUpdate(currentState.originalOrderType);
+        } else {
+          setSelectedOrderType(DEFAULT_ORDER_TYPE);
+        }
       }
     }, 100);
   };
@@ -58,7 +84,8 @@ const OrderTypeSelect = ({ disabled }: OrderTypeSelectProps) => {
       <div className="flex gap-2 overflow-x-auto pb-2 -mx-2 px-2">
         {ORDER_TYPES.map(({ value, icon: Icon }) => {
           const isDineIn = value === DINE_IN;
-          const isDisabled = disabled || (isDineIn && isRestrictedFromTableOrders) || isUpdatingOrder;
+          const lockedWhileUpdating = isUpdatingOrder && !canEditExistingOrderType;
+          const isDisabled = disabled || (isDineIn && isRestrictedFromTableOrders) || lockedWhileUpdating;
           
           return (
             <Button
@@ -76,7 +103,7 @@ const OrderTypeSelect = ({ disabled }: OrderTypeSelectProps) => {
               title={isDineIn && isRestrictedFromTableOrders ? t('errors.dine_in_restricted') || 'Dine In is not available for your role' : undefined}
             >
               <Icon className="w-4 h-4" />
-              {t(`order_types.${value.toLowerCase().replace(/ /g, '_')}`)}
+              {orderTypeLabel(value)}
             </Button>
           );
         })}

@@ -109,8 +109,8 @@ describe("TableCard", () => {
       />
     );
 
-    expect(screen.getByText("Preview")).toBeInTheDocument();
-    expect(screen.getByText("Print")).toBeInTheDocument();
+    expect(screen.getByText("pos_ui.preview")).toBeInTheDocument();
+    expect(screen.getByText("pos_ui.print")).toBeInTheDocument();
   });
 
   it("does not show preview and print buttons for available table", () => {
@@ -128,8 +128,8 @@ describe("TableCard", () => {
       />
     );
 
-    expect(screen.queryByText("Preview")).not.toBeInTheDocument();
-    expect(screen.queryByText("Print")).not.toBeInTheDocument();
+    expect(screen.queryByText("pos_ui.preview")).not.toBeInTheDocument();
+    expect(screen.queryByText("pos_ui.print")).not.toBeInTheDocument();
   });
 
   it("calls onNavigate when available table is clicked", async () => {
@@ -212,7 +212,7 @@ describe("TableCard", () => {
       />
     );
 
-    expect(screen.getByText("Printing...")).toBeInTheDocument();
+    expect(screen.getByText("pos_ui.printing")).toBeInTheDocument();
   });
 
   it("renders take away badge when applicable", () => {
@@ -231,6 +231,50 @@ describe("TableCard", () => {
       />
     );
 
-    expect(screen.getByText("Take away")).toBeInTheDocument();
+    expect(screen.getByText("pos_ui.take_away")).toBeInTheDocument();
+  });
+
+  it("keeps long table names fully visible and wrapping, outside the status badge row", () => {
+    const longNameTable = { ...mockTable, name: "Takeaway Counter 12", occupied: 1 };
+    render(
+      <TableCard
+        table={longNameTable}
+        menuOpen={false}
+        onMenuOpenChange={() => {}}
+        onMerge={() => {}}
+        onUnmerge={() => {}}
+        onNavigate={() => {}}
+        onPreview={() => {}}
+        onPrint={() => {}}
+        isPrinting={false}
+      />
+    );
+
+    const nameElement = screen.getByText("Takeaway Counter 12");
+    expect(nameElement).toBeInTheDocument();
+    expect(nameElement).toHaveClass("break-words");
+    expect(nameElement).not.toHaveClass("truncate");
+    expect(nameElement).not.toHaveClass("shrink-0");
+
+    const headerRow = nameElement.parentElement!.parentElement!;
+    expect(headerRow.contains(screen.getByText("tables.occupied"))).toBe(false);
+  });
+
+  it("right-aligns the room value", () => {
+    render(
+      <TableCard
+        table={mockTable}
+        menuOpen={false}
+        onMenuOpenChange={() => {}}
+        onMerge={() => {}}
+        onUnmerge={() => {}}
+        onNavigate={() => {}}
+        onPreview={() => {}}
+        onPrint={() => {}}
+        isPrinting={false}
+      />
+    );
+
+    expect(screen.getByText("Main Hall")).toHaveClass("md:text-end", "break-words");
   });
 });

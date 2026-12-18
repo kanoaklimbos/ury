@@ -18,6 +18,23 @@ export const isUserRestrictedFromTableOrders = (
   return hasRestrictedRole;
 };
 
+/**
+ * True when POS amounts (grand/net total, expected amounts, dashboard Today's Sales / shift Sales)
+ * must be hidden for the user.
+ * Driven only by the POS Profile's `role_masked_for_amounts`: any configured role masks, no role is exempt.
+ * Display-only: no calculation or submitted value depends on it.
+ */
+export const shouldMaskAmounts = (
+  user: User | null,
+  posProfile: PosProfileCombined | null
+): boolean => {
+  const maskedRoles = posProfile?.role_masked_for_amounts?.map((row) => row.role) ?? [];
+  if (!user?.roles || !maskedRoles.length) {
+    return false;
+  }
+  return user.roles.some((role) => maskedRoles.includes(role));
+};
+
 export const canCaptainTransfer = (
   user: User | null,
   posProfile: PosProfileCombined | null
@@ -28,6 +45,22 @@ export const canCaptainTransfer = (
 
   const transferRoles = posProfile.transfer_role_permissions.map((role) => role.role);
   return user.roles.some((role) => transferRoles.includes(role));
+};
+
+/**
+ * True if the user holds any role in the POS profile's
+ * `role_allowed_for_table_transfer` table. UX only: `table_transfer()` enforces
+ * the same rule server-side.
+ */
+export const canTableTransfer = (
+  user: User | null,
+  posProfile: PosProfileCombined | null
+): boolean => {
+  const tableTransferRoles = posProfile?.role_allowed_for_table_transfer?.map((row) => row.role) ?? [];
+  if (!user?.roles || !tableTransferRoles.length) {
+    return false;
+  }
+  return user.roles.some((role) => tableTransferRoles.includes(role));
 };
 
 /**
@@ -74,6 +107,8 @@ export interface POSCapabilities {
   canReprintKOT: boolean;
   /** Mirrors `canCaptainTransfer(user, posProfile)` — included by reference, not reimplemented. */
   canTransferCaptain: boolean;
+  /** Mirrors `canTableTransfer(user, posProfile)` (`role_allowed_for_table_transfer`). */
+  canTransferTable: boolean;
   /** Always false: no DocType permission for POS Opening create/submit regardless of POS Profile (Captain). */
   canOpenPOS: boolean;
   /** Always false: no DocType permission for POS Closing Entry regardless of POS Profile (Captain). */
@@ -113,6 +148,7 @@ export const derivePOSCapabilities = (
     canCancelOrder: billingCapability,
     canReprintKOT: Boolean(posProfile?.custom_enable_kot_reprint),
     canTransferCaptain: canCaptainTransfer(user, posProfile),
+    canTransferTable: canTableTransfer(user, posProfile),
     canOpenPOS: false,
     canClosePOS: false,
     canPrintBill: Boolean(user?.roles?.length),

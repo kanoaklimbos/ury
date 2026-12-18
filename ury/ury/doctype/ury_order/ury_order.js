@@ -205,9 +205,12 @@ frappe.ui.form.on('URY Order', {
 		};
 
 		frappe.db.get_list('URY Table', {
-			fields: ['name', 'occupied', 'latest_invoice_time', 'restaurant'],
+			fields: ['name', 'occupied', 'latest_invoice_time', 'restaurant', 'disabled'],
 			limit: 10000
 		}).then((records) => {
+			// Disabled tables must not accept NEW selections, but a disabled
+			// table with a live order stays visible so staff can settle it.
+			records = records.filter((table) => !(table.disabled === 1 && table.occupied !== 1));
 			records.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
 			setTableHtml(records);
 		});
@@ -330,7 +333,7 @@ frappe.ui.form.on('URY Order', {
 	            <div class="col-lg-2 col-md-3 col-6 mr-0">
                     <div class="border border-light mb-4 mh-100 rounded text-center" id=${index} style="box-shadow: 0 0px 3px 0 rgba(0, 0, 0, 0.2);">
                         <div class="mt-3" style="padding: 0 13px;text-overflow: ellipsis;overflow:hidden;white-space:nowrap;width: 160px;">${menu_item_list.item_name}</div>
-                        <div> ₹ ${menu_item_list.rate_of_item}</div>
+                        <div> ${get_currency_symbol((frappe.boot.sysdefaults && frappe.boot.sysdefaults.currency) || "INR")} ${menu_item_list.rate_of_item}</div>
                         <div class="d-none">${menu_item_list.special_dish_menu}</div>
                         <div class="d-flex " style="margin-bottom:10%;margin-top:10%;margin-left:8%;margin-right:8%;">
                             <div class="input-group">
@@ -364,7 +367,7 @@ frappe.ui.form.on('URY Order', {
 				{
 					label: 'Quantity',
 					fieldname: 'qty',
-					fieldtype: 'Int',
+					fieldtype: 'Float',
 					type: 'number',
 					default: $(`#${OrderItems}_cartqty`).val()
 				},
@@ -398,7 +401,7 @@ frappe.ui.form.on('URY Order', {
 							indicator: 'green'
 						}, 0.85);
 
-						const added_qty = d.qty - parseInt(oldqty)
+						const added_qty = d.qty - (parseFloat(oldqty) || 0)
 						frm.events.calculate_total(frm, menu_item_list.rate_of_item, added_qty);
 					}
 				});

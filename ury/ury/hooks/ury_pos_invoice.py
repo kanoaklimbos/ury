@@ -1,7 +1,16 @@
 import frappe
+from ury.ury.utils.branch_settings import (
+    get_branch_room_menu,
+    get_branch_series_prefix,
+    get_branch_settings,
+)
 from datetime import datetime
 from frappe.utils import now_datetime, get_time, now, flt, getdate, get_first_day, get_last_day, get_datetime
-from ury.ury.doctype.ury_order.ury_order import release_merge_cluster_tables
+from ury.ury.doctype.ury_order.ury_order import (
+    TABLE_OCCUPANCY_RELEASE_FIELDS,
+    _get_table_group,
+    release_tables_without_open_order,
+)
 from ury.ury.doctype.staff_discount_policy.staff_discount_policy import get_applicable_policy
 
 
@@ -17,6 +26,7 @@ def validate(doc, method):
     validate_price_list(doc, method)
     set_commission_attribution(doc, method)
     apply_staff_discount_policy(doc, method)
+    validate_table_reservation_lock(doc, method)
 
 
 def before_submit(doc, method):
@@ -405,11 +415,26 @@ def calculate_and_set_times(doc, method=None):
 
 
 def validate_invoice_print(doc, method):
-    # Check if the invoice has been printed
-    invoice_printed = frappe.db.get_value("POS Invoice", doc.name, "invoice_printed")
+    if not doc.restaurant_table:
+        return
 
-    # If the invoice is associated with a restaurant table and hasn't been printed
-    if doc.restaurant_table and invoice_printed == 0:
+    # cancel_order() submits a draft only to cancel it; printing is not required.
+    # Flags are server-side only and cannot be set from a request payload.
+    if doc.flags.get("ury_cancel_order"):
+        return
+
+    pos_profile = getattr(doc, "pos_profile", None)
+    if pos_profile:
+        enable_pwp = frappe.db.get_value(
+            "POS Profile", pos_profile, "custom_enable_payment_without_printing"
+        )
+        if enable_pwp:
+            return
+
+    # Check if the invoice has been printed
+    invoice_printed = frappe.db.get_value("POS Invoice", doc.name, "invoice_printed") or 0
+
+    if invoice_printed == 0:
         frappe.throw(
             "Printing the invoice is mandatory before submitting. Please print the invoice."
         )
@@ -417,7 +442,7 @@ def validate_invoice_print(doc, method):
 
 def table_status_delete(doc, method):
     if doc.restaurant_table:
-        release_merge_cluster_tables(doc.restaurant_table)
+        release_tables_without_open_order(_get_table_group(doc.restaurant_table), exclude_invoices=[doc.name])
 
 
 def pos_invoice_naming(doc, method):
@@ -426,26 +451,16 @@ def pos_invoice_naming(doc, method):
     if not frappe.db.exists("POS Profile", doc.pos_profile):
         return
 
-    pos_profile = frappe.db.get_value("POS Profile", doc.pos_profile, ["restaurant"], as_dict=True)
-    if not pos_profile or not pos_profile.get("restaurant"):
+    # Former gate was "POS Profile has a restaurant"; now "POS Profile has a branch".
+    branch = frappe.db.get_value("POS Profile", doc.pos_profile, "branch")
+    if not branch:
         return
 
-    restaurant = pos_profile.get("restaurant")
-
     if not doc.restaurant_table:
-        prefix = frappe.db.get_value(
-            "URY Restaurant", restaurant, "invoice_series_prefix"
-        )
+        # Aggregator orders use the aggregator prefix when set, else the invoice prefix.
+        prefix = get_branch_series_prefix(branch, aggregator=doc.order_type == "Aggregators")
         if prefix:
             doc.naming_series = prefix
-
-        if doc.order_type == "Aggregators":
-            agg_prefix = frappe.db.get_value(
-                "URY Restaurant", restaurant, "aggregator_series_prefix"
-            )
-            if agg_prefix:
-                doc.naming_series = agg_prefix
-    
 
 
 def order_type_update(doc, method):
@@ -467,43 +482,45 @@ def ro_reload_submit(doc, method):
 
 
 def validate_price_list(doc, method):
-        
-    if doc.restaurant:
-        
-        if doc.restaurant_table:
-            room = frappe.db.get_value("URY Table", doc.restaurant_table, "restaurant_room")
-            menu_name = (
-                frappe.db.get_value("URY Restaurant", doc.restaurant, "active_menu")
-                if not frappe.db.get_value(
-                    "URY Restaurant", doc.restaurant, "room_wise_menu"
-                )
-                else frappe.db.get_value(
-                    "Menu for Room", {"parent": doc.restaurant, "room": room}, "menu"
-                )
+    branch = doc.branch or (
+        frappe.db.get_value("POS Profile", doc.pos_profile, "branch") if doc.pos_profile else None
+    )
+    settings = get_branch_settings(branch)
+    # Former gate was `doc.restaurant`: only branches that had a URY Restaurant.
+    # invoice_series_prefix was mandatory there, so it marks a configured branch.
+    if not settings.get("custom_invoice_series_prefix"):
+        return
+
+    if doc.restaurant_table:
+        room = frappe.db.get_value("URY Table", doc.restaurant_table, "restaurant_room")
+        menu_name = (
+            get_branch_room_menu(branch, room)
+            if settings.custom_room_wise_menu
+            else settings.custom_active_menu
+        )
+
+        doc.selling_price_list = frappe.db.get_value(
+            "Price List", dict(restaurant_menu=menu_name, enabled=1)
+        )
+
+    if doc.order_type == "Aggregators":
+        price_list = frappe.db.get_value("Aggregator Settings",
+            {"customer": doc.customer, "parent": branch, "parenttype": "Branch"},
+            "price_list",
             )
 
-            doc.selling_price_list = frappe.db.get_value(
-                "Price List", dict(restaurant_menu=menu_name, enabled=1)
-            )
-        
-        if doc.order_type == "Aggregators":
-            price_list = frappe.db.get_value("Aggregator Settings",
-                {"customer": doc.customer, "parent": doc.branch, "parenttype": "Branch"},
-                "price_list",
-                )
-            
-            if not price_list:
-                frappe.throw(f"Price list for customer {doc.customer} in branch {doc.branch} not found in Aggregator Settings.")
-                
-            doc.selling_price_list = price_list
-            
-        else:
-            menu_name = frappe.db.get_value("URY Restaurant", doc.restaurant, "active_menu") 
+        if not price_list:
+            frappe.throw(f"Price list for customer {doc.customer} in branch {branch} not found in Aggregator Settings.")
 
-            doc.selling_price_list = frappe.db.get_value(
-                "Price List", dict(restaurant_menu=menu_name, enabled=1)
-            )
-            
+        doc.selling_price_list = price_list
+
+    else:
+        menu_name = settings.custom_active_menu
+
+        doc.selling_price_list = frappe.db.get_value(
+            "Price List", dict(restaurant_menu=menu_name, enabled=1)
+        )
+
 
 def restrict_existing_order(doc, event):
     if not doc.restaurant_table:
@@ -526,6 +543,25 @@ def restrict_existing_order(doc, event):
         ):
             return
 
+    # Enforce table reservation buffer lock check for Dine In orders
+    if (doc.order_type or "Dine In") == "Dine In" and doc.restaurant_table:
+        from ury.ury.api.table_reservation import check_table_reservation, parse_to_datetime
+        active_res = check_table_reservation(doc.restaurant_table)
+        if active_res and active_res.get("is_lock_window_active") and active_res.get("status") == "Confirmed":
+            res_time_raw = active_res.get("reserved_at")
+            formatted_res_time = ""
+            if res_time_raw:
+                try:
+                    res_dt = parse_to_datetime(res_time_raw)
+                    formatted_res_time = res_dt.strftime("%I:%M %p").lstrip("0")
+                except Exception:
+                    formatted_res_time = str(res_time_raw)
+            frappe.throw(
+                frappe._("Table {0} is reserved for {1}. Please choose another table.").format(
+                    doc.restaurant_table, formatted_res_time
+                )
+            )
+
     invoice_exist = frappe.db.exists(
         "POS Invoice",
         {
@@ -538,6 +574,29 @@ def restrict_existing_order(doc, event):
         frappe.throw(
             ("Table {0} has an existing invoice").format(doc.restaurant_table)
         )
+
+def validate_table_reservation_lock(doc, method):
+    if not doc.restaurant_table or (doc.order_type or "Dine In") != "Dine In":
+        return
+
+    # Check on new document or if table was changed
+    if doc.is_new() or doc.has_value_changed("restaurant_table"):
+        from ury.ury.api.table_reservation import check_table_reservation, parse_to_datetime
+        active_res = check_table_reservation(doc.restaurant_table)
+        if active_res and active_res.get("is_lock_window_active") and active_res.get("status") == "Confirmed":
+            res_time_raw = active_res.get("reserved_at")
+            formatted_res_time = ""
+            if res_time_raw:
+                try:
+                    res_dt = parse_to_datetime(res_time_raw)
+                    formatted_res_time = res_dt.strftime("%I:%M %p").lstrip("0")
+                except Exception:
+                    formatted_res_time = str(res_time_raw)
+            frappe.throw(
+                frappe._("Table {0} is reserved for {1}. Please choose another table.").format(
+                    doc.restaurant_table, formatted_res_time
+                )
+            )
 
 def sync_merged_invoice(doc):
     if getattr(frappe.flags, "in_bill_merge_sync", False):
@@ -640,6 +699,7 @@ def on_submit(doc, method):
 
 def release_merged_tables(doc):
 
+    released_tables = []
     invoices = [doc]
 
     if doc.custom_merged_pos_invoice:
@@ -662,12 +722,10 @@ def release_merged_tables(doc):
         if not invoice.restaurant_table:
             continue
 
-        frappe.db.set_value(
-            "URY Table",
-            invoice.restaurant_table,
-            {
-                "occupied": 0,
-                "latest_invoice_time": None,
-            },
-            update_modified=False,
-        )
+        released_tables.append(invoice.restaurant_table)
+
+    release_tables_without_open_order(
+        released_tables,
+        exclude_invoices=[inv.name for inv in invoices],
+        fields=TABLE_OCCUPANCY_RELEASE_FIELDS,
+    )

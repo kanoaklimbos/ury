@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, CheckCircle2, Factory, History, ListFilter, Lock, Play, Plus, RotateCcw, Save, Search, Send, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, CheckCircle2, Factory, History, ListFilter, Lock, Play, Plus, RotateCcw, Save, Search, Send, Trash2, X } from 'lucide-react';
 import { differenceInCalendarDays, format, parseISO } from 'date-fns';
-import { AttentionItem, Badge, Button, Card, ConfirmDialog, DataTable, DatePicker, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, EditableDataTable, Input, KpiStrip, Page, PageHeader, Section, Select, Spinner, Textarea, messageToPlainText, showToast, type DataTableColumn } from '@ury/ui';
+import { AttentionItem, Badge, Button, Card, ConfirmDialog, DataTable, DatePicker, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, EditableDataTable, Input, KpiStrip, Page, PageHeader, Section, Select, Spinner, Textarea, showToast, type DataTableColumn } from '@ury/ui';
 import { useBranchContext } from '../../context/BranchContext';
 import { useAuth } from '../../store/useAuth';
+import { useCurrency } from '../../context/CurrencyContext';
 import { ItemDetailModal } from '../../components/sales-plan/ItemDetailModal';
 import {
   addManualItemToDraft,
@@ -12,15 +13,30 @@ import {
   buildSalesPlanDraftKey,
   ComparableHistoryItem,
   ComparableHistoryResponse,
+  buildItemsFromSavedPlan,
+  getPlanAmount,
   getSalesPlanDraftQuantities,
-  mergeSavedPlanRows,
   salesPlanService,
   type SalesPlanDocRow,
+  type SalesPlanItemIssue,
   type DepartmentProductionPlanState,
   type SalesPlanProductionStatesResponse,
   SalesPlanItem,
   saveSalesPlanDraftQuantities,
 } from '../../services/salesPlan';
+import { __ } from '../../i18n';
+import {
+  CAN_PREPARE_EXECUTION,
+  ERPNEXT_STATUS_BADGE,
+  EXECUTION_STATE_BADGE,
+  EXECUTION_STATE_LABEL,
+  LINK_STATE_BADGE,
+  LINK_STATE_LABEL,
+  PREPARE_POLL_INTERVAL_MS,
+  describeApiError,
+  describeBlocker,
+} from '../../components/production/productionStatus';
+import { chefProductionService } from '../../services/chefProduction';
 
 type PlanStatus =
   | 'Draft'
@@ -53,86 +69,17 @@ type PlanStatus =
  * already parse it the same way.
  */
 export function describeSalesPlanApiError(err: unknown, fallback: string): string {
-  const anyErr = err as { exc_type?: string; _server_messages?: string } | null | undefined;
-
-  if (anyErr?.exc_type === 'frappe.exceptions.PermissionError') {
-    return "You don't have permission to make this change to the Sales Plan.";
-  }
-
-  if (anyErr?._server_messages) {
-    try {
-      const messages = JSON.parse(anyErr._server_messages) as string[];
-      const first = JSON.parse(messages[0]) as { message?: string };
-      if (first?.message) {
-        // Frappe wraps field/doctype names in <strong>; strip to plain text
-        // for toast and any remaining inline setState paths.
-        return messageToPlainText(first.message);
-      }
-    } catch {
-      // Malformed/unexpected shape -- fall through to the generic message
-      // below rather than surfacing a raw JSON parse error to the user.
-    }
-  }
-
-  return fallback;
+  return describeApiError(err, fallback, "You don't have permission to make this change to the Sales Plan.");
 }
 
-// D12 -- label/badge lookups for the two independent Production Plan state
-// axes rendered per department. Kept as flat maps (rather than a switch) so
-// a badge is one lookup, and so link_state and execution_state can never
-// accidentally be rendered from the same map.
-const LINK_STATE_LABEL: Record<DepartmentProductionPlanState['link_state'], string> = {
-  none: 'No Production Plan',
-  live: 'Production Plan',
-  stale: 'Stale (Sales Plan changed)',
-  ineligible: 'Not eligible yet',
-};
-
-const LINK_STATE_BADGE: Record<DepartmentProductionPlanState['link_state'], 'default' | 'tagAccent' | 'tagWarning'> = {
-  none: 'default',
-  live: 'tagAccent',
-  stale: 'tagWarning',
-  ineligible: 'default',
-};
-
-type ExecutionState = NonNullable<DepartmentProductionPlanState['execution_state']>;
-
-const EXECUTION_STATE_LABEL: Record<ExecutionState, string> = {
-  awaiting_materials: 'Awaiting Materials',
-  ready: 'Ready for Production',
-  processing: 'Processing',
-  completed: 'Production Completed',
-  failed: 'Production Failed',
-};
-
-const EXECUTION_STATE_BADGE: Record<ExecutionState, 'tagWarning' | 'tagAccent' | 'tagSuccess' | 'tagDestructive'> = {
-  awaiting_materials: 'tagWarning',
-  ready: 'tagAccent',
-  processing: 'tagAccent',
-  completed: 'tagSuccess',
-  failed: 'tagDestructive',
-};
-
-/** ERPNext Production Plan.status → badge tone for the primary manufacturing signal. */
-const ERPNEXT_STATUS_BADGE: Record<string, 'default' | 'tagAccent' | 'tagWarning' | 'tagSuccess' | 'tagDestructive'> = {
-  Draft: 'default',
-  Submitted: 'tagAccent',
-  'Not Started': 'tagAccent',
-  'Material Requested': 'tagWarning',
-  'In Process': 'tagAccent',
-  Completed: 'tagSuccess',
-  Closed: 'default',
-  Cancelled: 'tagDestructive',
-};
-
-const PREPARE_POLL_INTERVAL_MS = 4000;
-const CAN_PREPARE_EXECUTION: ExecutionState[] = ['awaiting_materials', 'ready', 'failed'];
+// D12 label/badge lookups, the ERPNext status badge and the Prepare polling
+// interval are shared with the Chef page (components/production/productionStatus.ts).
 
 const LIFECYCLE_STEPS: { key: string; label: string; matches: PlanStatus[] }[] = [
-  { key: 'draft', label: 'Draft', matches: ['Draft'] },
-  { key: 'review', label: 'Review', matches: ['Proposed', 'Submitted for Approval'] },
-  { key: 'approval', label: 'Approval', matches: ['Approved'] },
-  { key: 'production', label: 'Ready for Production', matches: ['Locked for Production'] },
+  { key: 'draft', label: __('Draft'), matches: ['Draft'] },
+  { key: 'review', label: __('Review'), matches: ['Proposed', 'Submitted for Approval'] },
+  { key: 'approval', label: __('Approval'), matches: ['Approved'] },
+  { key: 'production', label: __('Ready for Production'), matches: ['Locked for Production'] },
 ];
 
 // Each entry describes the single next-action button shown for a given
@@ -141,23 +88,23 @@ const LIFECYCLE_STEPS: { key: string; label: string; matches: PlanStatus[] }[] =
 // surfaces only one obvious next step at a time rather than every possible
 // transition, per product direction.
 const NEXT_ACTION: Partial<Record<PlanStatus, { label: string; targetState: PlanStatus; icon: React.ElementType; managerOnly?: boolean }>> = {
-  Draft: { label: 'Submit for Review', targetState: 'Proposed', icon: Send },
-  Proposed: { label: 'Submit for Approval', targetState: 'Submitted for Approval', icon: Send },
-  'Submitted for Approval': { label: 'Approve', targetState: 'Approved', icon: CheckCircle2, managerOnly: true },
-  Approved: { label: 'Lock for Production', targetState: 'Locked for Production', icon: Lock },
+  Draft: { label: __('Submit for Review'), targetState: 'Proposed', icon: Send },
+  Proposed: { label: __('Submit for Approval'), targetState: 'Submitted for Approval', icon: Send },
+  'Submitted for Approval': { label: __('Approve'), targetState: 'Approved', icon: CheckCircle2, managerOnly: true },
+  Approved: { label: __('Lock for Production'), targetState: 'Locked for Production', icon: Lock },
 };
 
 // Backward actions that require a reason (Return to Draft, Supersede/Cancel).
 // These require the URY Sales Plan Controller role and a non-empty reason string.
 const BACKWARD_ACTIONS: Partial<Record<PlanStatus, { label: string; targetState: PlanStatus; icon: React.ElementType; destructive?: boolean }>> = {
-  Proposed: { label: 'Return to Draft', targetState: 'Draft', icon: RotateCcw },
-  'Submitted for Approval': { label: 'Return to Draft', targetState: 'Draft', icon: RotateCcw },
+  Proposed: { label: __('Return to Draft'), targetState: 'Draft', icon: RotateCcw },
+  'Submitted for Approval': { label: __('Return to Draft'), targetState: 'Draft', icon: RotateCcw },
   // Display label is just "Cancel" -- "Supersede/Cancel" is the backend
   // Workflow's internal action name (ury/fixtures/workflow.json), not
   // something a user needs to see; targetState is what actually drives the
   // API call, independent of this label.
-  Approved: { label: 'Cancel', targetState: 'Superseded/Cancelled', icon: X, destructive: true },
-  'Locked for Production': { label: 'Cancel', targetState: 'Superseded/Cancelled', icon: X, destructive: true },
+  Approved: { label: __('Cancel'), targetState: 'Superseded/Cancelled', icon: X, destructive: true },
+  'Locked for Production': { label: __('Cancel'), targetState: 'Superseded/Cancelled', icon: X, destructive: true },
 };
 
 const getToday = () => {
@@ -196,45 +143,45 @@ const HistoryModal: React.FC<HistoryModalProps> = ({ item, onClose }) => {
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="history-modal-title">
-      <button className="absolute inset-0 bg-black/40 backdrop-blur-sm" aria-label="Close history" onClick={onClose} />
+      <button className="absolute inset-0 bg-black/40 backdrop-blur-sm" aria-label={__('Close history')} onClick={onClose} />
       <div className="relative z-[101] w-full max-w-2xl overflow-hidden rounded-lg bg-card shadow-2xl">
         <div className="flex items-center justify-between border-b border-border bg-muted px-6 py-4">
           <div>
             <h2 id="history-modal-title" className="text-lg font-semibold text-foreground">{item.item_name || item.item_code}</h2>
-            <p className="mt-1 text-sm text-text-tertiary">Comparable weekday sales history</p>
+            <p className="mt-1 text-sm text-text-tertiary">{__('Comparable weekday sales history')}</p>
           </div>
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close history details">
+          <Button variant="ghost" size="icon" onClick={onClose} aria-label={__('Close history details')}>
             <X className="h-5 w-5" />
           </Button>
         </div>
         <div className="p-6">
           <div className="mb-5 grid gap-3 sm:grid-cols-3">
             <div className="rounded-md border border-border p-3">
-              <p className="text-xs font-medium text-text-tertiary">Average</p>
+              <p className="text-xs font-medium text-text-tertiary">{__('Average')}</p>
               <p className="mt-1 text-xl font-semibold text-foreground">{formatQty(item.average_qty)} {item.stock_uom}</p>
             </div>
             <div className="rounded-md border border-border p-3">
-              <p className="text-xs font-medium text-text-tertiary">Sample Days</p>
+              <p className="text-xs font-medium text-text-tertiary">{__('Sample Days')}</p>
               <p className="mt-1 text-xl font-semibold text-foreground">{item.sample_days}</p>
             </div>
             <div className="rounded-md border border-border p-3">
-              <p className="text-xs font-medium text-text-tertiary">Production Unit</p>
-              <p className="mt-1 text-sm font-semibold text-foreground">{item.production_unit || 'Unassigned'}</p>
+              <p className="text-xs font-medium text-text-tertiary">{__('Production Unit')}</p>
+              <p className="mt-1 text-sm font-semibold text-foreground">{item.production_unit || __('Unassigned')}</p>
             </div>
           </div>
 
           {item.history.length === 0 ? (
             <div className="rounded-md border border-dashed border-border p-8 text-center text-sm text-text-tertiary">
-              No prior comparable weekday sales found for this item.
+              {__('No prior comparable weekday sales found for this item.')}
             </div>
           ) : (
             (() => {
               const historyColumns: DataTableColumn<typeof item.history[0]>[] = [
-                { key: 'date', header: 'Date', render: (row) => row.label || row.date },
-                { key: 'qty', header: 'Net Qty', align: 'right', render: (row) => formatQty(row.qty) },
-                { key: 'invoices', header: 'Invoices', align: 'right', render: (row) => row.invoices ?? '-' },
+                { key: 'date', header: __('Date'), render: (row) => row.label || row.date },
+                { key: 'qty', header: __('Net Qty'), align: 'right', render: (row) => formatQty(row.qty) },
+                { key: 'invoices', header: __('Invoices'), align: 'right', render: (row) => row.invoices ?? '-' },
               ];
-              return <DataTable columns={historyColumns} rows={item.history} emptyMessage="No history found." />;
+              return <DataTable columns={historyColumns} rows={item.history} emptyMessage={__('No history found.')} />;
             })()
           )}
         </div>
@@ -276,16 +223,16 @@ const LifecycleStepper: React.FC<LifecycleStepperProps> = ({ status }) => {
   return (
     <div className="flex flex-1 flex-wrap items-center justify-between gap-y-2">
       {isTerminalOther ? (
-        <div className="flex items-center gap-2" role="list" aria-label="Sales Plan status">
-          <div role="listitem" className="flex items-center gap-2" title="Superseded/Cancelled">
+        <div className="flex items-center gap-2" role="list" aria-label={__('Sales Plan status')}>
+          <div role="listitem" className="flex items-center gap-2" title={__('Superseded/Cancelled')}>
             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive text-white">
               <X className="h-3.5 w-3.5" />
             </span>
-            <span className="text-[13px] font-semibold text-destructive">Superseded/Cancelled</span>
+            <span className="text-[13px] font-semibold text-destructive">{__('Superseded/Cancelled')}</span>
           </div>
         </div>
       ) : (
-        <div className="flex flex-1 items-center" role="list" aria-label="Sales Plan status">
+        <div className="flex flex-1 items-center" role="list" aria-label={__('Sales Plan status')}>
           {LIFECYCLE_STEPS.map((step, index) => {
             const isActive = index === activeIndex;
             const isComplete = activeIndex >= 0 && index < activeIndex;
@@ -345,6 +292,7 @@ const LifecycleStepper: React.FC<LifecycleStepperProps> = ({ status }) => {
 
 export const SalesPlanPage: React.FC = () => {
   const { activeBranchId, activeBranch } = useBranchContext();
+  const { format: formatMoney } = useCurrency();
   const { isManager, roles } = useAuth();
   const [planDate, setPlanDate] = useState(getToday);
   // Tracks the "site today" used for the relative date label. Recomputed on
@@ -364,8 +312,12 @@ export const SalesPlanPage: React.FC = () => {
   const [ppCreateBusy, setPpCreateBusy] = useState(false);
   const [ppOpenBusyDepartment, setPpOpenBusyDepartment] = useState<string | null>(null);
   const [ppPrepareBusyDepartment, setPpPrepareBusyDepartment] = useState<string | null>(null);
+  const [ppSubmitBusyDepartment, setPpSubmitBusyDepartment] = useState<string | null>(null);
   // Prepare Production confirmation — ConfirmDialog instead of window.confirm.
   const [prepareConfirmDepartment, setPrepareConfirmDepartment] = useState<string | null>(null);
+  // Backend-reported problems with saved plan items, and the row pending removal.
+  const [itemIssues, setItemIssues] = useState<SalesPlanItemIssue[]>([]);
+  const [removeConfirmRowKeys, setRemoveConfirmRowKeys] = useState<string[] | null>(null);
   // Name of a prior Superseded/Cancelled plan for the current branch+date,
   // when that's why planStatus/planName are null and a fresh Draft is
   // starting instead -- see get_plan_status()'s docstring for why a
@@ -442,6 +394,7 @@ export const SalesPlanPage: React.FC = () => {
     setTransitionError(null);
     setHistoryScope(null);
     setPlanName(null);
+    setItemIssues([]);
     setPlanStatus(null);
     setSupersededPlanName(null);
 
@@ -450,7 +403,7 @@ export const SalesPlanPage: React.FC = () => {
       // "all branches" plan. Fail closed with a clear, actionable message
       // instead of calling the API and surfacing its generic error.
       setItems([]);
-      setError('Select a specific branch above to view or edit its Sales Plan.');
+      setError(__('Select a specific branch above to view or edit its Sales Plan.'));
       setLoading(false);
       return () => {
         cancelled = true;
@@ -490,19 +443,17 @@ export const SalesPlanPage: React.FC = () => {
             }
 
             // Once a plan exists, the plan -- not comparable history -- is
-            // what says which items are being produced and how many. History
-            // only ever supplied the suggestion. A plan can legitimately hold
-            // rows history knows nothing about, and a branch with an empty
-            // history window returns no suggestions at all while its plan is
-            // full; in both cases the grid would otherwise render empty, and
-            // with it every department section and Production Plan panel keyed
-            // off the item list.
+            // what says which items are being produced and how many. The
+            // saved plan replaces the history list (it does not overlay it);
+            // history only supplies figures for rows the plan holds. This
+            // also covers an empty plan: the saved plan is the truth.
             if (status.name && !cancelled) {
               try {
                 const planDoc = await salesPlanService.getPlan(status.name);
                 const planRows = (planDoc?.items as SalesPlanDocRow[] | undefined) || [];
-                if (!cancelled && planRows.length) {
-                  setItems((current) => mergeSavedPlanRows(current, planRows));
+                if (!cancelled) {
+                  setItems(buildItemsFromSavedPlan(history.items, planRows));
+                  setItemIssues((planDoc?.item_issues as SalesPlanItemIssue[] | undefined) || []);
                 }
               } catch (planErr) {
                 // Non-fatal: the history-derived view is still usable, and
@@ -518,14 +469,14 @@ export const SalesPlanPage: React.FC = () => {
             // action ever renders, with no indication why.
             const message = statusErr instanceof Error ? statusErr.message : String(statusErr);
             if (!cancelled && /permission|not permitted|forbidden/i.test(message)) {
-              setTransitionError('You do not have permission to view this plan\'s approval status.');
+              setTransitionError(__("You do not have permission to view this plan's approval status."));
             }
           }
         }
       } catch (err) {
         if (!cancelled) {
           setItems([]);
-          setError('Unable to load comparable history for this plan.');
+          setError(__('Unable to load comparable history for this plan.'));
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -558,22 +509,26 @@ export const SalesPlanPage: React.FC = () => {
 
   const totalPlannedQty = items.reduce((total, item) => total + item.planned_qty, 0);
   const totalHistoryQty = items.reduce((total, item) => total + item.average_qty, 0);
+  const totalPlannedAmount = getPlanAmount(items);
 
-  // Real, backend-derived blockers: an item with no production unit assigned
-  // can't be routed for prep, and an item with zero comparable sample days
-  // has no history to base the suggested quantity on -- both come straight
-  // off the comparable-history response, nothing fabricated here.
-  const blockedItems = useMemo(() => {
-    const blocked = items.filter((item) => item.production_unit === 'Unassigned' || item.sample_days === 0);
-    // Blocking-severity items (missing production unit) surface before
-    // warning-severity ones (no comparable history) so the most actionable
-    // gaps show up first when the accordion opens.
-    return [...blocked].sort((a, b) => {
-      const aBlocking = a.production_unit === 'Unassigned' ? 0 : 1;
-      const bBlocking = b.production_unit === 'Unassigned' ? 0 : 1;
-      return aBlocking - bBlocking;
+  // Issues come from the backend (`item_issues` on `save_draft` / `get_plan`)
+  // and list only rows that would fail approval.
+  const issuesByItemCode = useMemo(() => {
+    const map = new Map<string, string[]>();
+    itemIssues.forEach((issue) => {
+      const list = map.get(issue.item_code) ?? [];
+      if (!list.includes(issue.message)) list.push(issue.message);
+      map.set(issue.item_code, list);
     });
-  }, [items]);
+    return map;
+  }, [itemIssues]);
+
+  const attentionRows = useMemo(
+    () => items
+      .filter((item) => issuesByItemCode.has(item.item_code))
+      .map((item) => ({ item, messages: issuesByItemCode.get(item.item_code)! })),
+    [items, issuesByItemCode],
+  );
 
   // Debounced catalog search -- searches ANY item for this branch, regardless
   // of whether it has comparable history, so zero-history items can be added.
@@ -684,15 +639,58 @@ export const SalesPlanPage: React.FC = () => {
     )));
   };
 
-  const saveDraft = async () => {
+  const saveDraft = () => {
+    void persistDraft(items);
+  };
+
+  // Ignored while a save is in flight so two removals never race each other.
+  const requestRemoveItems = (rowKeys: string[]) => {
+    if (saving || rowKeys.length === 0) return;
+    setRemoveConfirmRowKeys(rowKeys);
+  };
+
+  const requestRemoveItem = (rowKey: string) => requestRemoveItems([rowKey]);
+
+  const removeItems = async (rowKeys: string[]) => {
+    const previous = items;
+    const keySet = new Set(rowKeys);
+    const targets = previous.filter((item) => keySet.has(item._rowKey));
+    if (targets.length === 0) return;
+    setHighlightedItemCode((current) => (current && keySet.has(current) ? null : current));
+
+    if (isEditable) {
+      const next = previous.filter((item) => !keySet.has(item._rowKey));
+      setItems(next);
+      const ok = await persistDraft(next);
+      if (!ok) setItems(previous);
+      return;
+    }
+
+    // save_draft is Draft-only by design, so later states remove through
+    // remove_plan_items, which matches rows by item code.
+    const codes = new Set(targets.map((item) => item.item_code));
+    setItems(previous.filter((item) => !codes.has(item.item_code)));
+    setSaving(true);
+    try {
+      const result = await salesPlanService.removePlanItems({ name: planName!, item_codes: [...codes] });
+      setItemIssues(result.item_issues || []);
+    } catch (err) {
+      setItems(previous);
+      showToast.error(describeSalesPlanApiError(err, 'Unable to remove items from this Sales Plan.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const persistDraft = async (nextItems: SalesPlanItem[]): Promise<boolean> => {
     setSaving(true);
     // Immediate/offline fallback -- gives instant UI feedback even if the
     // HTTP save below fails or is slow.
-    saveSalesPlanDraftQuantities(draftKey, items);
+    saveSalesPlanDraftQuantities(draftKey, nextItems);
 
     if (!historyScope?.branch || !historyScope?.plan_date) {
       setSaving(false);
-      return;
+      return false;
     }
 
     try {
@@ -700,13 +698,16 @@ export const SalesPlanPage: React.FC = () => {
         plan_date: historyScope.plan_date,
         branch: historyScope.branch,
         company: historyScope.company,
-        items: items.map((item) => ({ item_code: item.item_code, qty: item.planned_qty })),
+        items: nextItems.map((item) => ({ item_code: item.item_code, qty: item.planned_qty })),
         enforcement_mode: enforcementMode,
       });
       setPlanName(result.name);
       setPlanStatus((result.status as PlanStatus) || 'Draft');
+      setItemIssues(result.item_issues || []);
+      return true;
     } catch (err) {
       showToast.error(describeSalesPlanApiError(err, 'Unable to save this Sales Plan draft.'));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -733,7 +734,7 @@ export const SalesPlanPage: React.FC = () => {
   const dateHeading = relativeDateLabel ? `${relativeDateLabel} · ${absoluteDateLabel}` : absoluteDateLabel;
   const isPastPlanDate = dayDiffFromToday < 0;
 
-  const blockedItemCodes = useMemo(() => new Set(blockedItems.map((item) => item.item_code)), [blockedItems]);
+  const attentionRowKeys = useMemo(() => new Set(attentionRows.map((r) => r.item._rowKey)), [attentionRows]);
 
   const jumpToDepartment = (department: string) => {
     setCollapsedDepartments((current) => (current[department] ? { ...current, [department]: false } : current));
@@ -788,6 +789,13 @@ export const SalesPlanPage: React.FC = () => {
   // this. `planStatus === null` covers a plan that hasn't been saved yet at
   // all, which is still a fresh Draft in effect.
   const isEditable = planStatus === null || planStatus === 'Draft';
+  // Removal stays open until approval; after Draft only the workflow edit role may remove.
+  const canRemove =
+    isEditable ||
+    ((planStatus === 'Proposed' || planStatus === 'Submitted for Approval') && roles.includes('URY Sales Plan Controller'));
+  const showAttention =
+    attentionRows.length > 0 &&
+    (planStatus === null || ['Draft', 'Proposed', 'Submitted for Approval'].includes(planStatus));
 
   const refreshProductionPlanStates = async (name: string) => {
     try {
@@ -891,6 +899,25 @@ export const SalesPlanPage: React.FC = () => {
     }
   };
 
+  // Manually created department plans start as Draft so their quantities can
+  // be reviewed in the Chef UI (track sa-chef-ui-production-queue). Submitting
+  // raises the plan's Material Requests (Production Plan on_submit hook).
+  const submitDepartmentProductionPlan = async (department: string) => {
+    if (!planName) return;
+    const productionPlan = getDepartmentProductionState(department)?.production_plan;
+    if (!productionPlan) return;
+    setPpSubmitBusyDepartment(department);
+    try {
+      await chefProductionService.submitProductionPlan(productionPlan);
+      showToast.success(__('Production Plan submitted.'));
+      await refreshProductionPlanStates(planName);
+    } catch (err) {
+      showToast.error(describeSalesPlanApiError(err, `Unable to submit the Production Plan for ${department}.`));
+    } finally {
+      setPpSubmitBusyDepartment(null);
+    }
+  };
+
   const requestPrepareDepartmentProduction = (department: string) => {
     if (!planName) return;
     const state = getDepartmentProductionState(department);
@@ -915,11 +942,11 @@ export const SalesPlanPage: React.FC = () => {
         const messages = (result.blockers ?? [])
           .map((b) => b.message || b.type || 'Blocked')
           .join('\n');
-        showToast.error(messages || 'Prepare Production is blocked until materials are available.');
+        showToast.error(messages || __('Prepare Production is blocked until materials are available.'));
       } else if (result.status === 'already_processing') {
-        showToast.error('Prepare Production is already running for this department.');
+        showToast.error(__('Prepare Production is already running for this department.'));
       } else {
-        showToast.success('Prepare Production started.');
+        showToast.success(__('Prepare Production started.'));
       }
       setPrepareConfirmDepartment(null);
       await refreshProductionPlanStates(planName);
@@ -949,19 +976,19 @@ export const SalesPlanPage: React.FC = () => {
           aria-expanded={addItemOpen}
         >
           <Plus className="h-4 w-4" />
-          <span>Add item</span>
+          <span>{__('Add item')}</span>
         </Button>
         {addItemOpen && (
-          <div className="absolute right-0 top-full z-30 mt-1 w-[380px] rounded-lg border border-border bg-card shadow-lg">
+          <div className="absolute end-0 top-full z-30 mt-1 w-[380px] rounded-lg border border-border bg-card shadow-lg">
             <div className="flex items-center gap-3 border-b border-border px-4 py-3">
               <Search className="h-4 w-4 shrink-0 text-text-tertiary" />
               <input
                 ref={addItemInputRef}
                 id="add-item-search"
-                aria-label="Add item to plan"
+                aria-label={__('Add item to plan')}
                 value={addItemQuery}
                 onChange={(event) => setAddItemQuery(event.target.value)}
-                placeholder="Search the item catalog by name or code"
+                placeholder={__('Search the item catalog by name or code')}
                 className="h-8 flex-1 border-none bg-transparent text-sm text-foreground outline-none placeholder:text-text-tertiary"
               />
             </div>
@@ -971,7 +998,7 @@ export const SalesPlanPage: React.FC = () => {
                   <Spinner className="h-4 w-4 text-primary" />
                 </div>
               ) : addItemResults.length === 0 ? (
-                <p className="px-4 py-3 text-sm text-text-tertiary">No matching items found.</p>
+                <p className="px-4 py-3 text-sm text-text-tertiary">{__('No matching items found.')}</p>
               ) : (
                 <ul>
                   {addItemResults.map((result) => (
@@ -979,7 +1006,7 @@ export const SalesPlanPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleAddManualItem(result)}
-                        className="flex w-full flex-col items-start gap-0.5 px-4 py-2 text-left text-sm hover:bg-primary-tint"
+                        className="flex w-full flex-col items-start gap-0.5 px-4 py-2 text-start text-sm hover:bg-primary-tint"
                       >
                         <span className="font-medium text-foreground">{result.item_name || result.item_code}</span>
                         <span className="text-xs text-text-tertiary">
@@ -1037,12 +1064,12 @@ export const SalesPlanPage: React.FC = () => {
       // changes while it's open (e.g. via keyboard, bypassing the
       // outside-click dismissal a mouse interaction would have triggered
       // first) -- surface that instead of silently doing nothing.
-      setBackwardActionError('This plan is no longer available. Close this dialog and try again.');
+      setBackwardActionError(__('This plan is no longer available. Close this dialog and try again.'));
       return;
     }
     const reasonTrimmed = backwardActionReason.trim();
     if (!reasonTrimmed) {
-      setBackwardActionError('Reason is required for this action.');
+      setBackwardActionError(__('Reason is required for this action.'));
       return;
     }
     setBackwardActionError(null);
@@ -1087,35 +1114,35 @@ export const SalesPlanPage: React.FC = () => {
     <Page>
       <PageHeader
         bleed
-        title={`Sales Plan — ${dateHeading} · ${branchName}`}
-        description="We've suggested quantities based on similar days. Adjust anything you expect to be different, then submit the plan for approval."
+        title={__('Sales Plan — {0} · {1}', [dateHeading, branchName])}
+        description={__("We've suggested quantities based on similar days. Adjust anything you expect to be different, then submit the plan for approval.")}
         actions={
           <>
             <DatePicker
               id="plan-date"
-              aria-label="Plan date"
+              aria-label={__('Plan date')}
               value={planDate}
               onChange={(_id, next) => setPlanDate(next)}
               className="w-[180px]"
             />
             {isEditable && (
               <Select
-                aria-label="Enforcement Mode"
-                title="Hard: block order placement once plan_remaining hits 0. Soft: allow the order, over-plan status is computable from committed_qty + fulfilled_qty > qty. Alert: allow the order and notify branch-scoped Production Manager/URY Manager recipients when the plan is exceeded."
+                aria-label={__('Enforcement Mode')}
+                title={__('Hard: block order placement once plan_remaining hits 0. Soft: allow the order, over-plan status is computable from committed_qty + fulfilled_qty > qty. Alert: allow the order and notify branch-scoped Production Manager/URY Manager recipients when the plan is exceeded.')}
                 value={enforcementMode}
                 onChange={(event) => setEnforcementMode(event.target.value as 'Hard' | 'Soft' | 'Alert')}
                 disabled={loading || saving}
                 className="w-[130px]"
               >
-                <option value="Hard">Hard</option>
-                <option value="Soft">Soft</option>
-                <option value="Alert">Alert</option>
+                <option value="Hard">{__('Hard')}</option>
+                <option value="Soft">{__('Soft')}</option>
+                <option value="Alert">{__('Alert')}</option>
               </Select>
             )}
             {isEditable && (
               <Button onClick={saveDraft} disabled={loading || saving || !draftKey} variant="chrome" className="gap-2">
                 <Save className="h-4 w-4" />
-                <span>{saving ? 'Saving...' : 'Save Draft'}</span>
+                <span>{saving ? __('Saving...') : __('Save Draft')}</span>
               </Button>
             )}
             {currentAction && (
@@ -1124,15 +1151,15 @@ export const SalesPlanPage: React.FC = () => {
                 disabled={!canTransition || transitioning || actionBlockedByRole}
                 title={
                   actionBlockedByRole
-                    ? 'Only managers can approve a Sales Plan.'
+                    ? __('Only managers can approve a Sales Plan.')
                     : blockedAsEmptyPlan
-                      ? 'Set a quantity on at least one item before submitting this plan for review.'
+                      ? __('Set a quantity on at least one item before submitting this plan for review.')
                       : undefined
                 }
                 className="gap-2"
               >
                 <currentAction.icon className="h-4 w-4" />
-                <span>{transitioning ? 'Updating...' : currentAction.label}</span>
+                <span>{transitioning ? __('Updating...') : currentAction.label}</span>
               </Button>
             )}
             {/*
@@ -1156,8 +1183,8 @@ export const SalesPlanPage: React.FC = () => {
                 <Factory className="h-4 w-4" />
                 <span>
                   {ppCreateBusy
-                    ? 'Creating...'
-                    : `Create Production Plans (${departmentsWithoutLivePlan.length})`}
+                    ? __('Creating...')
+                    : __('Create Production Plans ({0})', [departmentsWithoutLivePlan.length])}
                 </span>
               </Button>
             )}
@@ -1179,7 +1206,7 @@ export const SalesPlanPage: React.FC = () => {
             <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <LifecycleStepper status={planStatus} />
               {actionBlockedByRole && (
-                <p className="text-xs text-text-tertiary">Only managers can approve this plan.</p>
+                <p className="text-xs text-text-tertiary">{__('Only managers can approve this plan.')}</p>
               )}
             </div>
 
@@ -1188,71 +1215,76 @@ export const SalesPlanPage: React.FC = () => {
             )}
             {!planStatus && supersededPlanName && (
               <p className="mt-3 rounded-md border border-border bg-muted px-3 py-2 text-sm text-text-tertiary">
-                The previous plan for this branch and date ({supersededPlanName}) was cancelled. You're starting a new one below.
+                {__('The previous plan for this branch and date (')}{supersededPlanName}{__(") was cancelled. You're starting a new one below.")}
               </p>
             )}
           </>
         }
       >
         {isPastPlanDate && (
-          <p className="mt-1 text-xs font-medium text-warning">This date has already passed.</p>
+          <p className="mt-1 text-xs font-medium text-warning">{__('This date has already passed.')}</p>
         )}
       </PageHeader>
 
       <Section>
         <KpiStrip
           items={[
-          { label: 'Planned Qty', value: formatQty(totalPlannedQty) },
-          { label: 'History Avg', value: formatQty(totalHistoryQty) },
-          { label: 'Items', value: items.length },
-          ...(blockedItems.length > 0
-            ? [{ label: 'Blocked', value: blockedItems.length, tone: 'warning' as const }]
+          { label: __('Planned Qty'), value: formatQty(totalPlannedQty) },
+          { label: __('History Avg'), value: formatQty(totalHistoryQty) },
+          { label: __('Items'), value: items.length },
+          ...(showAttention
+            ? [{ label: __('Blocked'), value: attentionRows.length, tone: 'warning' as const }]
             : []),
+          { label: __('Planned Amount'), value: formatMoney(totalPlannedAmount) },
         ]}
         />
       </Section>
 
-      {!loading && !error && blockedItems.length > 0 && (
+      {!loading && !error && showAttention && (
         <Section>
           <Card padding="none" variant="outlined" className="overflow-hidden rounded-[9px] border shadow-none">
-            <button
-              type="button"
-              onClick={() => setAttentionExpanded((current) => !current)}
-              aria-expanded={attentionExpanded}
-              aria-controls="needs-attention-panel"
-              className="flex w-full items-center justify-between gap-2 px-3 py-[9px] text-left hover:bg-muted/60"
-            >
-              <span className="flex items-center gap-2">
+            {/* Remove all is a sibling of the toggle (a button cannot nest a button) so it sits in the header row. */}
+            <div className="flex items-center gap-2 pe-3 hover:bg-muted/60">
+              <button
+                type="button"
+                onClick={() => setAttentionExpanded((current) => !current)}
+                aria-expanded={attentionExpanded}
+                aria-controls="needs-attention-panel"
+                className="flex min-w-0 flex-1 items-center gap-2 px-3 py-[9px] text-start"
+              >
                 {attentionExpanded ? <ChevronUp className="h-4 w-4 text-muted-foreground" /> : <ChevronDown className="h-4 w-4 text-muted-foreground" />}
-                <span className="text-[12.5px] font-semibold text-foreground">Needs Attention</span>
+                <span className="text-[12.5px] font-semibold text-foreground">{__('Needs Attention')}</span>
                 <Badge variant="secondary" size="sm">
-                  {blockedItems.length}
+                  {attentionRows.length}
                 </Badge>
-              </span>
-            </button>
+              </button>
+              {canRemove && attentionExpanded && (
+                <Button
+                  variant="ghost"
+                  size="compactSm"
+                  className="text-destructive"
+                  onClick={() => requestRemoveItems(attentionRows.map((r) => r.item._rowKey))}
+                  disabled={saving}
+                >
+                  {__('Remove all')}
+                </Button>
+              )}
+            </div>
             <div id="needs-attention-panel" hidden={!attentionExpanded}>
               <div className="divide-y divide-border border-t border-border">
-                {blockedItems.map((item) => {
-                  const missingProductionUnit = item.production_unit === 'Unassigned';
-                  return (
-                    <AttentionItem
-                      key={item.item_code}
-                      severity={missingProductionUnit ? 'blocking' : 'warning'}
-                      title={item.item_name || item.item_code}
-                      detail={
-                        missingProductionUnit
-                          ? 'No production unit assigned'
-                          : 'No comparable sales history for this weekday'
-                      }
-                      action={{
-                        label: 'View item',
-                        onClick: () => {
-                          setSelectedItemDetailCode(item.item_code);
-                        },
-                      }}
-                    />
-                  );
-                })}
+                {attentionRows.map(({ item, messages }) => (
+                  <AttentionItem
+                    key={item._rowKey}
+                    severity="blocking"
+                    title={item.item_name || item.item_code}
+                    detail={messages.length === 1 ? messages[0] : (
+                      <ul className="list-disc ps-4">{messages.map((m) => <li key={m}>{m}</li>)}</ul>
+                    )}
+                    amount={item.item_code}
+                    action={{ label: __('View item'), onClick: () => setSelectedItemDetailCode(item.item_code) }}
+                    secondaryAction={canRemove ? { label: __('Remove'), onClick: () => requestRemoveItem(item._rowKey) } : undefined}
+                  />
+                ))}
               </div>
             </div>
           </Card>
@@ -1261,13 +1293,13 @@ export const SalesPlanPage: React.FC = () => {
 
       <Section>
         <label className="relative mb-4 block">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-tertiary" />
+          <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-tertiary" />
           <Input
-            aria-label="Search item, department, or production unit"
+            aria-label={__('Search item, department, or production unit')}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search item, department, or production unit"
-            className="w-full border-border-strong pl-9"
+            placeholder={__('Search item, department, or production unit')}
+            className="w-full border-border-strong ps-9"
           />
         </label>
       </Section>
@@ -1286,8 +1318,7 @@ export const SalesPlanPage: React.FC = () => {
         <Section>
           {isEditable && <div className="mb-3 flex justify-end">{renderAddItemControl()}</div>}
           <Card className="p-10 text-center text-sm text-text-tertiary">
-            No comparable history items found for this plan date. Items with no sales history don't show up as a
-            suggestion, but you can still add any catalog item directly using "Add item" above.
+            {__('No comparable history items found for this plan date. Items with no sales history don\'t show up as a suggestion, but you can still add any catalog item directly using "Add item" above.')}
           </Card>
         </Section>
       ) : (
@@ -1297,15 +1328,15 @@ export const SalesPlanPage: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 {Object.keys(groupedItems).length > 1 && (
                   <>
-                    <span className="flex shrink-0 items-center gap-1 pr-1 text-xs font-medium text-text-tertiary">
+                    <span className="flex shrink-0 items-center gap-1 pe-1 text-xs font-medium text-text-tertiary">
                       <ListFilter className="h-3.5 w-3.5" aria-hidden="true" />
-                      Jump to:
+                      {__('Jump to:')}
                     </span>
                     {Object.keys(groupedItems).map((department) => (
                       <button
                         key={department}
                         type="button"
-                        aria-label={`Jump to ${department}`}
+                        aria-label={__('Jump to {0}', [department])}
                         onClick={() => jumpToDepartment(department)}
                         className="rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-muted-foreground hover:bg-primary-tint"
                       >
@@ -1337,7 +1368,7 @@ export const SalesPlanPage: React.FC = () => {
             const shownDepartmentItems = isTruncated
               ? visibleDepartmentItems.slice(0, ROW_TRUNCATE_LIMIT)
               : visibleDepartmentItems;
-            const departmentIssueCount = departmentItems.filter((item) => blockedItemCodes.has(item.item_code)).length;
+            const departmentIssueCount = departmentItems.filter((item) => attentionRowKeys.has(item._rowKey)).length;
             const productionState = getDepartmentProductionState(department);
 
             // Next row (in the full filtered set) after the last currently
@@ -1348,18 +1379,20 @@ export const SalesPlanPage: React.FC = () => {
               ? `Plan quantity for ${nextRowAfterTruncation.item_name || nextRowAfterTruncation.item_code}`
               : undefined;
 
+            // Widths are fixed so columns line up across every department table.
             // Column order: Item / History Insight / Production Unit / Plan
-            // (inserted via editableColumnIndex below) / Variance.
+            // (inserted via editableColumnIndex below) / Variance / Remove.
             const departmentColumns: DataTableColumn<SalesPlanItem>[] = [
               {
                 key: 'item_code',
-                header: 'Item',
+                header: __('Item'),
+                width: '25%',
                 render: (row) => (
                   <button
                     type="button"
                     onClick={() => setSelectedItemDetailCode(row.item_code)}
-                    className="rounded-md px-1 py-0.5 text-left hover:bg-primary-tint"
-                    aria-label={`View details for ${row.item_name || row.item_code}`}
+                    className="rounded-md px-1 py-0.5 text-start hover:bg-primary-tint"
+                    aria-label={__('View details for {0}', [row.item_name || row.item_code])}
                   >
                     <p className="font-semibold text-foreground">{row.item_name || row.item_code}</p>
                     <p className="mt-0.5 text-xs text-text-tertiary">{row.item_code}</p>
@@ -1368,29 +1401,32 @@ export const SalesPlanPage: React.FC = () => {
               },
               {
                 key: 'average_qty',
-                header: 'History Insight',
+                header: __('History Insight'),
+                width: '27%',
                 render: (row) => (
                   <button
                     type="button"
                     onClick={() => setSelectedHistoryItem(row)}
-                    className="inline-flex items-center gap-2 rounded-md px-2 py-1 text-left text-primary hover:bg-primary-tint"
+                    className="inline-flex items-center gap-2 rounded-md px-2 py-1 text-start text-primary hover:bg-primary-tint"
                   >
                     <History className="h-4 w-4" />
                     <span>
-                      Last {row.sample_days} comparable days avg {formatQty(row.average_qty)} {row.stock_uom}
+                      {__('Last')} {row.sample_days} {__('comparable days avg')} {formatQty(row.average_qty)} {row.stock_uom}
                     </span>
                   </button>
                 ),
               },
               {
                 key: 'production_unit',
-                header: 'Production Unit',
-                render: (row) => <span className="text-muted-foreground">{row.production_unit || 'Unassigned'}</span>,
+                header: __('Production Unit'),
+                width: '18%',
+                render: (row) => <span className="text-muted-foreground">{row.production_unit || __('Unassigned')}</span>,
               },
               {
                 key: 'variance',
-                header: 'Variance',
+                header: __('Variance'),
                 align: 'right',
+                width: '8%',
                 render: (row) => {
                   const variance = getVariance(row);
                   return (
@@ -1399,6 +1435,23 @@ export const SalesPlanPage: React.FC = () => {
                     </span>
                   );
                 },
+              },
+              {
+                key: 'remove',
+                header: '',
+                align: 'right',
+                width: '5%',
+                render: (row) => canRemove ? (
+                  <Button
+                    variant="ghost"
+                    size="compactSm"
+                    onClick={() => requestRemoveItem(row._rowKey)}
+                    disabled={saving}
+                    aria-label={__('Remove {0}', [row.item_name || row.item_code])}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                ) : null,
               },
             ];
 
@@ -1426,15 +1479,15 @@ export const SalesPlanPage: React.FC = () => {
                   </button>
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-medium text-text-tertiary">
-                      {departmentItems.length} item{departmentItems.length === 1 ? '' : 's'}
+                      {departmentItems.length === 1 ? __('1 item') : __('{0} items', [departmentItems.length])}
                     </span>
                     {departmentIssueCount > 0 && (
                       <Badge size="tag" variant="tagWarning">
-                        {departmentIssueCount} issue{departmentIssueCount === 1 ? '' : 's'}
+                        {departmentIssueCount === 1 ? __('1 issue') : __('{0} issues', [departmentIssueCount])}
                       </Badge>
                     )}
                     <span className="text-xs font-medium text-text-tertiary">
-                      {formatQty(departmentItems.reduce((total, item) => total + item.planned_qty, 0))} planned
+                      {formatQty(departmentItems.reduce((total, item) => total + item.planned_qty, 0))} {__('planned')}
                     </span>
                   </div>
                 </div>
@@ -1442,8 +1495,8 @@ export const SalesPlanPage: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hair px-[14px] py-2">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-medium text-muted-foreground">
-                        Production Plan:{' '}
-                        {productionState.production_plan || <span className="text-text-tertiary">Not created</span>}
+                        {__('Production Plan:')}{' '}
+                        {productionState.production_plan || <span className="text-text-tertiary">{__('Not created')}</span>}
                       </span>
                       {productionState.status && (
                         <Badge
@@ -1466,6 +1519,22 @@ export const SalesPlanPage: React.FC = () => {
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      {productionState.docstatus === 0 && productionState.link_state === 'live' && (
+                        <Button
+                          onClick={() => submitDepartmentProductionPlan(department)}
+                          disabled={ppSubmitBusyDepartment === department}
+                          variant="default"
+                          size="compactSm"
+                          className="gap-2"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>
+                            {ppSubmitBusyDepartment === department
+                              ? __('Submitting...')
+                              : __('Submit Production Plan')}
+                          </span>
+                        </Button>
+                      )}
                       {productionState.docstatus === 1 &&
                         productionState.execution_state &&
                         CAN_PREPARE_EXECUTION.includes(productionState.execution_state) && (
@@ -1482,13 +1551,13 @@ export const SalesPlanPage: React.FC = () => {
                             <Play className="h-3.5 w-3.5" />
                             <span>
                               {ppPrepareBusyDepartment === department
-                                ? 'Preparing...'
-                                : 'Prepare Production'}
+                                ? __('Preparing...')
+                                : __('Prepare Production')}
                             </span>
                           </Button>
                         )}
                       {productionState.execution_state === 'processing' && (
-                        <span className="text-xs text-muted-foreground">Processing…</span>
+                        <span className="text-xs text-muted-foreground">{__('Processing…')}</span>
                       )}
                       {productionState.can_open && (
                         <Button
@@ -1499,7 +1568,7 @@ export const SalesPlanPage: React.FC = () => {
                           className="gap-2"
                         >
                           <Factory className="h-3.5 w-3.5" />
-                          <span>{ppOpenBusyDepartment === department ? 'Opening...' : 'Open Production Plan'}</span>
+                          <span>{ppOpenBusyDepartment === department ? __('Opening...') : __('Open Production Plan')}</span>
                         </Button>
                       )}
                     </div>
@@ -1510,7 +1579,7 @@ export const SalesPlanPage: React.FC = () => {
                     <ul className="space-y-1 text-xs text-warning">
                       {productionState.blockers!.map((blocker, index) => (
                         <li key={`${department}-blocker-${index}`}>
-                          {blocker.message || `${blocker.type || 'Blocker'}${blocker.item_code ? `: ${blocker.item_code}` : ''}`}
+                          {describeBlocker(blocker)}
                         </li>
                       ))}
                     </ul>
@@ -1533,8 +1602,8 @@ export const SalesPlanPage: React.FC = () => {
                       className="rounded-none border-0"
                       toolbarLeft={
                         <Input
-                          aria-label={`Filter items in ${department}`}
-                          placeholder={`Filter ${department} items`}
+                          aria-label={__('Filter items in {0}', [department])}
+                          placeholder={__('Filter {0} items', [department])}
                           value={departmentFilters[department] || ''}
                           onChange={(event) =>
                             setDepartmentFilters((current) => ({ ...current, [department]: event.target.value }))
@@ -1557,8 +1626,9 @@ export const SalesPlanPage: React.FC = () => {
                       rowKey={(row) => row._rowKey}
                       editableColumn={{
                         key: 'planned_qty',
-                        header: 'Plan',
+                        header: __('Plan'),
                         align: 'right',
+                        width: '17%',
                         min: 0,
                         step: 0.01,
                         getValue: (row) => row.planned_qty,
@@ -1567,13 +1637,13 @@ export const SalesPlanPage: React.FC = () => {
                       }}
                       editableColumnIndex={3}
                       csvContextColumns={[
-                        { header: 'Item Code', get: (row) => row.item_code },
-                        { header: 'Item Name', get: (row) => row.item_name || '' },
+                        { header: __('Item Code'), get: (row) => row.item_code },
+                        { header: __('Item Name'), get: (row) => row.item_name || '' },
                       ]}
-                      emptyMessage="No items for this department."
+                      emptyMessage={__('No items for this department.')}
                       rowTone={(row) => (row._rowKey === highlightedItemCode ? 'selected' : undefined)}
                       bulkSet={{
-                        label: 'Set all to 0',
+                        label: __('Set all to 0'),
                         value: 0,
                         onApply: (rows, value) => {
                           rows.forEach((row) => updatePlannedQty(row._rowKey, value));
@@ -1603,7 +1673,7 @@ export const SalesPlanPage: React.FC = () => {
                             setTruncationExpanded((current) => ({ ...current, [department]: !current[department] }))
                           }
                         >
-                          {isTruncationExpanded ? 'Show fewer' : `Show all ${visibleDepartmentItems.length} rows`}
+                          {isTruncationExpanded ? __('Show fewer') : __('Show all {0} rows', [visibleDepartmentItems.length])}
                         </Button>
                       </div>
                     )}
@@ -1644,17 +1714,17 @@ export const SalesPlanPage: React.FC = () => {
             <>
               <DialogHeader>
                 <DialogTitle>{currentBackwardAction.label}</DialogTitle>
-                <p className="text-sm text-text-tertiary">{planName || 'Sales Plan'}</p>
+                <p className="text-sm text-text-tertiary">{planName || __('Sales Plan')}</p>
               </DialogHeader>
-              <div className="px-6">
+              <div className="px-6 pb-5">
                 <label htmlFor="backward-action-reason" className="mb-2 block text-sm font-medium text-foreground">
-                  Reason for {currentBackwardAction.label.toLowerCase()}
+                  {__('Reason for')} {currentBackwardAction.label.toLowerCase()}
                 </label>
                 <Textarea
                   id="backward-action-reason"
                   value={backwardActionReason}
                   onChange={(event) => setBackwardActionReason(event.target.value)}
-                  placeholder="Please explain why you are performing this action..."
+                  placeholder={__('Please explain why you are performing this action...')}
                   className="h-24 resize-none"
                   disabled={backwardActionTransitioning}
                 />
@@ -1671,7 +1741,7 @@ export const SalesPlanPage: React.FC = () => {
                   onClick={closeBackwardActionModal}
                   disabled={backwardActionTransitioning}
                 >
-                  Cancel
+                  {__('Cancel')}
                 </Button>
                 <Button
                   type="button"
@@ -1685,7 +1755,7 @@ export const SalesPlanPage: React.FC = () => {
                       accessible name ("Return to Draft"/"Supersede/Cancel"),
                       ambiguous for screen readers and for anything selecting by
                       role+name. */}
-                  {backwardActionTransitioning ? 'Updating...' : 'Confirm'}
+                  {backwardActionTransitioning ? __('Updating...') : __('Confirm')}
                 </Button>
               </DialogFooter>
             </>
@@ -1698,7 +1768,7 @@ export const SalesPlanPage: React.FC = () => {
         onOpenChange={(open) => {
           if (!open && !ppPrepareBusyDepartment) setPrepareConfirmDepartment(null);
         }}
-        title="Prepare Production?"
+        title={__('Prepare Production?')}
         description={(() => {
           if (!prepareConfirmDepartment) return '';
           const plan = getDepartmentProductionState(prepareConfirmDepartment)?.production_plan;
@@ -1709,11 +1779,36 @@ export const SalesPlanPage: React.FC = () => {
             `Stock Entry declares that physical production is complete. Continue?`
           );
         })()}
-        cancelLabel="Cancel"
-        confirmLabel="Prepare Production"
+        cancelLabel={__('Cancel')}
+        confirmLabel={__('Prepare Production')}
         loadingLabel="Preparing…"
         isSubmitting={ppPrepareBusyDepartment === prepareConfirmDepartment && prepareConfirmDepartment !== null}
         onConfirm={confirmPrepareDepartmentProduction}
+      />
+
+      <ConfirmDialog
+        open={removeConfirmRowKeys !== null}
+        onOpenChange={(open) => {
+          if (!open && !saving) setRemoveConfirmRowKeys(null);
+        }}
+        title={removeConfirmRowKeys && removeConfirmRowKeys.length > 1 ? __('Remove {0} items?', [removeConfirmRowKeys.length]) : __('Remove item?')}
+        description={(() => {
+          const keys = removeConfirmRowKeys ?? [];
+          if (keys.length > 1) {
+            return `Remove all ${keys.length} items listed in Needs Attention from this Sales Plan? The plan is saved immediately.`;
+          }
+          const target = items.find((item) => item._rowKey === keys[0]);
+          return `Remove ${target ? target.item_name || target.item_code : 'this item'} from this Sales Plan? The plan is saved immediately.`;
+        })()}
+        cancelLabel={__('Cancel')}
+        confirmLabel={removeConfirmRowKeys && removeConfirmRowKeys.length > 1 ? __('Remove all') : __('Remove')}
+        loadingLabel="Removing…"
+        isSubmitting={saving}
+        onConfirm={() => {
+          const keys = removeConfirmRowKeys;
+          setRemoveConfirmRowKeys(null);
+          if (keys?.length) void removeItems(keys);
+        }}
       />
     </Page>
   );

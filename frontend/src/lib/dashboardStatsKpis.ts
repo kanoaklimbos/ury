@@ -1,10 +1,13 @@
 import { formatCurrency, type CurrencyInfo } from '@ury/core';
 import type { KpiItemProps } from '@ury/ui';
 import type { DashboardStats } from '../services/dashboard';
+import { __ } from '../i18n';
 
 export type BuildDashboardStatsKpiOptions = {
   /** When true, return em-dash placeholders instead of numbers. */
   loading?: boolean;
+  /** Hide the sales figure (user holds a role in the POS Profile's `role_masked_for_amounts`). */
+  maskSales?: boolean;
   /**
    * Maps a response currency code to a symbol-aware ``CurrencyInfo``. Money is
    * always formatted in the currency the stats came back in, so figures can
@@ -14,10 +17,10 @@ export type BuildDashboardStatsKpiOptions = {
 };
 
 const LOADING_ITEMS: KpiItemProps[] = [
-  { label: "Today's Sales", value: '—' },
-  { label: 'Orders Today', value: '—' },
-  { label: 'Avg. Order Value', value: '—' },
-  { label: 'Active Tables', value: '—' },
+  { label: __("Today's Sales"), value: '—' },
+  { label: __('Orders Today'), value: '—' },
+  { label: __('Avg. Order Value'), value: '—' },
+  { label: __('Active Tables'), value: '—' },
 ];
 
 /**
@@ -44,7 +47,10 @@ export function buildDashboardStatsKpiItems(
   // Mixed-currency scope: one figure per currency instead of a meaningless sum.
   const breakdown = stats?.currency_breakdown ?? [];
   const isMixed = breakdown.length > 1;
-  const salesValue = isMixed
+  const salesMasked = Boolean(options.maskSales || stats?.sales_masked);
+  const salesValue = salesMasked
+    ? '—'
+    : isMixed
     ? breakdown.map((row) => money(row.sales, row.currency)).join(' · ')
     : money(todaysSales, stats?.currency);
   const avgValue = isMixed
@@ -53,24 +59,24 @@ export function buildDashboardStatsKpiItems(
 
   return [
     {
-      label: "Today's Sales",
+      label: __("Today's Sales"),
       value: salesValue,
       tone: 'success',
-      hint: isMixed ? 'Multiple currencies — not summed' : undefined,
+      hint: isMixed && !salesMasked ? __('Multiple currencies — not summed') : undefined,
     },
     {
-      label: 'Orders Today',
+      label: __('Orders Today'),
       value: String(ordersToday),
     },
     {
-      label: 'Avg. Order Value',
+      label: __('Avg. Order Value'),
       value: avgValue,
     },
     {
-      label: 'Active Tables',
+      label: __('Active Tables'),
       value: `${activeTables} / ${totalTables}`,
       tone: occupancy >= 0.85 ? 'warning' : undefined,
-      hint: occupancy >= 0.85 ? 'Floor nearly full' : undefined,
+      hint: occupancy >= 0.85 ? __('Floor nearly full') : undefined,
     },
   ];
 }

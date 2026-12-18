@@ -3,6 +3,7 @@ import AppLayout from './components/AppLayout';
 import Orders from './pages/Orders';
 import POS from './pages/POS';
 import Table from './pages/Table';
+import Reservations from './pages/Reservations';
 import Dashboard from './pages/Dashboard';
 import Settings from './pages/Settings';
 import OpenEntries from './pages/OpenEntries';
@@ -10,13 +11,14 @@ import AuthGuard from './components/AuthGuard';
 import POSOpeningProvider from './components/POSOpeningProvider';
 import ScreenSizeProvider from './components/ScreenSizeProvider';
 import KotAlertListener from './components/KotAlertListener';
+import { PrinterWatchProvider } from './components/PrinterWatch';
 import CaptainRouteGuard from './captain/components/CaptainRouteGuard';
 import CaptainTables from './captain/pages/CaptainTables';
 import CaptainOrder from './captain/pages/CaptainOrder';
 import { ToastProvider } from '@ury/ui';
 import { usePOSStore } from './store/pos-store';
 import { useEffect, useRef, useState } from 'react';
-import { getActiveLanguage } from './i18n';
+import { getActiveLanguage, getActiveDirection } from './i18n';
 import { ActiveReportProvider } from './components/chat/ActiveReportContext';
 import ChatWidget, {
   ChatWidgetRefProvider,
@@ -67,12 +69,13 @@ function App() {
 
   useEffect(() => {
     const lang = getActiveLanguage();
-    const isRtl = ['ar', 'he', 'fa', 'ur', 'ku'].includes(lang);
+    // Direction comes from the locale file's _meta.direction, not a hardcoded language list.
+    const isRtl = getActiveDirection() === 'rtl';
     document.documentElement.dir = isRtl ? 'rtl' : 'ltr';
     document.documentElement.lang = lang || 'en';
   }, []);
   return (
-    <>
+    <PrinterWatchProvider>
       <ToastProvider />
       <KotAlertListener />
       <ScreenSizeProvider>
@@ -98,7 +101,9 @@ function App() {
                         <Route path="/dashboard" element={<Dashboard />} />
                         <Route path="/register" element={<POS />} />
                         <Route path="/tables" element={<Table />} />
+                        <Route path="/table" element={<Table />} />
                         <Route path="/orders" element={<Orders />} />
+                        <Route path="/reservations" element={<Reservations />} />
                         <Route path="/settings" element={<Settings />} />
                         <Route path="/open-entries" element={<OpenEntries />} />
                       </Route>
@@ -136,7 +141,7 @@ function App() {
           </Router>
         </AuthGuard>
       </ScreenSizeProvider>
-    </>
+    </PrinterWatchProvider>
   );
 }
 
